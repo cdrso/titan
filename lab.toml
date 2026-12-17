@@ -1,0 +1,33 @@
+format_version = 1
+[[node]]
+id = 1
+addr = "192.0.2.1:9100"
+egress_mbps = 500
+[[node]]
+id = 2
+addr = "192.0.2.2:9100"
+egress_mbps = 500
+
+[[route]]
+id = 7
+topic = "market.prices"
+schema = 41
+revision = 1
+source = 1
+destination = 2
+publisher = 101
+readers = [201, 202]
+window = 1024
+rate_mbps = 400
+
+[[route]]
+id = 8
+topic = "market.trades"
+schema = 42
+revision = 1
+source = 1
+destination = 2
+publisher = 102
+readers = [203]
+window = 1024
+rate_mbps = 50
