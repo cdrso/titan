@@ -1,0 +1,6 @@
+[package]
+name = "titan-node"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

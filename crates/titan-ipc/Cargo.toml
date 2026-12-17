@@ -1,0 +1,6 @@
+[package]
+name = "titan-ipc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

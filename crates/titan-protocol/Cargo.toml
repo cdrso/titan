@@ -1,0 +1,6 @@
+[package]
+name = "titan-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

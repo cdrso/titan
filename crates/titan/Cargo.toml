@@ -1,0 +1,6 @@
+[package]
+name = "titan"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
