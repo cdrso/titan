@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+titan-protocol.workspace = true
 
 [dev-dependencies]
 toml.workspace = true

@@ -5,8 +5,8 @@
 //! reader on the destination node. The publisher and readers are called clients.
 //!
 //! All nodes share the same [`Topology`]. At startup, the application supplies
-//! a local [`NodeId`] separately to identify its endpoint and its role on each
-//! route. This crate checks the configuration without opening sockets.
+//! a local [`NodeId`] to [`Deployment::new`] to select its endpoint and resolve
+//! its role on each route. This step does not open sockets.
 //!
 //! A [`Topic`] names what clients publish or subscribe to. In a static topology
 //! each topic selects exactly one [route](RouteDescriptor), which specifies who
@@ -58,6 +58,10 @@
 //! # Ok::<(), toml::de::Error>(())
 //! ```
 
+mod deployment;
+mod pacing;
+
+pub use deployment::{Deployment, DeploymentError, Direction, ResolvedRoute};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
