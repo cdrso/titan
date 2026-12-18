@@ -10,6 +10,37 @@ fn two_nodes(routes: Vec<RouteDescriptor>) -> Topology {
 }
 
 #[test]
+fn given_two_outgoing_routes_when_deploying_then_the_sender_shares_one_workspace() {
+    let topology = two_nodes(vec![prices(), trades()]);
+
+    let deployment = Deployment::new(topology, id(1)).unwrap();
+
+    assert_eq!(deployment.memory_bytes(), 2_168_576);
+}
+
+#[test]
+fn given_three_readers_on_two_routes_when_deploying_then_the_receiver_needs_two_rings() {
+    let topology = two_nodes(vec![prices(), trades()]);
+
+    let deployment = Deployment::new(topology, id(2)).unwrap();
+
+    assert_eq!(deployment.memory_bytes(), 2_168_320);
+}
+
+#[test]
+fn given_opposite_routes_when_sizing_memory_then_only_the_outgoing_window_needs_a_bitmap() {
+    let mut reply = trades();
+    reply.source = id(2);
+    reply.destination = id(1);
+    reply.window = WindowSize::try_from(64).unwrap();
+    let topology = two_nodes(vec![prices(), reply]);
+
+    let deployment = Deployment::new(topology, id(2)).unwrap();
+
+    assert_eq!(deployment.memory_bytes(), 1_169_928);
+}
+
+#[test]
 fn given_opposite_routes_when_deploying_each_node_then_directions_are_reversed() {
     for (local, peer, prices_direction, trades_direction) in [
         (1, 2, Direction::Sender, Direction::Receiver),
@@ -122,6 +153,19 @@ fn routes_with_readers(count: u32, readers_per_route: usize) -> Vec<RouteDescrip
             ..prices()
         })
         .collect()
+}
+
+#[test]
+fn given_sixteen_maximum_send_windows_when_deploying_then_the_node_fits_its_memory_budget() {
+    let mut routes = routes_with_readers(16, 1);
+    for route in &mut routes {
+        route.window = WindowSize::try_from(4096).unwrap();
+    }
+    let topology = two_nodes(routes);
+
+    let deployment = Deployment::new(topology, id(1)).unwrap();
+
+    assert_eq!(deployment.memory_bytes(), 68_204_032);
 }
 
 #[test]

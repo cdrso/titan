@@ -3,6 +3,9 @@ use crate::pacing::{
 };
 use crate::{Endpoint, NodeDescriptor, NodeId, RouteDescriptor, RouteId, Topology};
 use std::ops::RangeInclusive;
+use titan_protocol::MAX_DATAGRAM_BYTES;
+
+const MIB: u64 = 1024 * 1024;
 
 // These limits are hardcoded only for prototyping V0. Keep them separate from
 // Topology so future deployments can choose their own capacities.
@@ -11,12 +14,20 @@ const MAX_ROUTES_PER_NODE: usize = 16;
 const MAX_CLIENTS_PER_NODE: usize = 32;
 const MAX_READERS_PER_ROUTE: usize = 8;
 const WINDOW_RANGE: RangeInclusive<u16> = 64..=4096;
+const MAX_MEMORY_BYTES: u64 = 80 * MIB;
+
+// Each slot holds 16 bytes of metadata and up to 1,024 payload bytes.
+const SLOT_BYTES: u64 = 16 + 1024;
+// All routes share one batch of receive buffers and one batch of send buffers.
+const BUFFERS_PER_DIRECTION: u64 = 16;
+const IO_WORKSPACE_BYTES: u64 = 2 * BUFFERS_PER_DIRECTION * MAX_DATAGRAM_BYTES as u64;
 
 /// The configuration one node needs from the shared [`Topology`].
 #[derive(Debug)]
 pub struct Deployment {
     local: NodeDescriptor,
     routes: Vec<ResolvedRoute>,
+    memory_bytes: u64,
 }
 
 /// A [`RouteDescriptor`] with the local node's role and the remote UDP endpoint.
@@ -100,6 +111,21 @@ pub enum DeploymentError {
         required_bps: u64,
         /// Bandwidth reserved for control packets in bits per second.
         available_bps: u64,
+    },
+    // If you have 16 EiB of RAM, can we borrow your machine for benchmarks?
+    // this is for api correctness under all inputs more than anything
+    /// The node's required byte count exceeds `u64::MAX`.
+    #[error("arithmetic overflow calculating memory requirements for node {0}")]
+    MemoryCalculationOverflow(NodeId),
+    /// The node's rings, repair bitmaps and shared I/O buffers exceed its limit.
+    #[error("node {node} needs {required_bytes} bytes, budget is {available_bytes} bytes")]
+    MemoryBudgetExceeded {
+        /// Affected node.
+        node: NodeId,
+        /// Combined storage required by the node.
+        required_bytes: u64,
+        /// Maximum storage allowed for these buffers.
+        available_bytes: u64,
     },
 }
 
@@ -191,6 +217,45 @@ fn check_bandwidth(topology: &Topology) -> Result<(), DeploymentError> {
     Ok(())
 }
 
+fn check_memory_budget(node: NodeId, required_bytes: u64) -> Result<(), DeploymentError> {
+    if required_bytes > MAX_MEMORY_BYTES {
+        return Err(DeploymentError::MemoryBudgetExceeded {
+            node,
+            required_bytes,
+            available_bytes: MAX_MEMORY_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn calculate_memory_bytes(
+    node: NodeId,
+    routes: &[RouteDescriptor],
+) -> Result<u64, DeploymentError> {
+    let total = routes
+        .iter()
+        .filter(|route| route.source == node || route.destination == node)
+        .try_fold(IO_WORKSPACE_BYTES, |total, route| {
+            add_route_bytes(total, node, route)
+        })
+        .ok_or(DeploymentError::MemoryCalculationOverflow(node))?;
+
+    check_memory_budget(node, total)?;
+    Ok(total)
+}
+
+fn add_route_bytes(total: u64, node: NodeId, route: &RouteDescriptor) -> Option<u64> {
+    // All readers on a route share one receive ring. Only the sender tracks repairs.
+    let slots = u64::from(route.window.get());
+    let ring = slots.checked_mul(SLOT_BYTES)?;
+    let bitmap = if route.source == node {
+        slots.div_ceil(8)
+    } else {
+        0
+    };
+    total.checked_add(ring)?.checked_add(bitmap)
+}
+
 impl Deployment {
     /// Consumes the topology and keeps only the selected node and its routes.
     /// Resolves each peer once so sending and receiving need no node lookup.
@@ -201,6 +266,7 @@ impl Deployment {
     /// clients. Each route supports up to 8 readers and a window of 64–4096
     /// messages. Outgoing route rates may total up to 95% of each node's
     /// outbound bandwidth. Idle control packets must fit in the remaining 5%.
+    /// Each node has an 80 MiB limit for its [transport buffers](Self::memory_bytes).
     /// Returns a [`DeploymentError`] if either node exceeds these limits or
     /// `local_id` is absent.
     pub fn new(topology: Topology, local_id: NodeId) -> Result<Self, DeploymentError> {
@@ -216,6 +282,12 @@ impl Deployment {
             .position(|node| node.id == local_id)
             .ok_or(DeploymentError::UnknownLocalNode(local_id))?;
         let local = nodes.swap_remove(index);
+
+        // Check every node and keep only the local total.
+        let memory_bytes = calculate_memory_bytes(local_id, &routes)?;
+        for peer in &nodes {
+            calculate_memory_bytes(peer.id, &routes)?;
+        }
 
         let routes = routes
             .into_iter()
@@ -240,7 +312,11 @@ impl Deployment {
             })
             .collect();
 
-        Ok(Self { local, routes })
+        Ok(Self {
+            local,
+            routes,
+            memory_bytes,
+        })
     }
 
     /// The node selected at startup, including its shared UDP endpoint.
@@ -251,6 +327,12 @@ impl Deployment {
     /// All routes involving the local node, in manifest order.
     pub fn routes(&self) -> &[ResolvedRoute] {
         &self.routes
+    }
+
+    /// Bytes required for the local node's rings, repair bitmaps and shared UDP buffers.
+    /// Excludes IPC, kernel buffers, allocator overhead and other runtime state.
+    pub fn memory_bytes(&self) -> u64 {
+        self.memory_bytes
     }
 }
 
@@ -281,6 +363,51 @@ mod tests {
         NonZeroU32::new(value).unwrap()
     }
 
+    #[test]
+    fn given_room_only_for_the_ring_when_adding_a_sender_then_the_bitmap_overflows() {
+        let topology = three_nodes();
+        let route = &topology.routes()[0];
+        let total = u64::MAX - u64::from(route.window.get()) * SLOT_BYTES;
+
+        let result = add_route_bytes(total, id(1), route);
+
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn given_no_routes_when_sizing_memory_then_only_the_shared_workspace_is_charged() {
+        let routes = [];
+
+        let total = calculate_memory_bytes(id(1), &routes).unwrap();
+
+        assert_eq!(total, 38_400);
+    }
+
+    #[test]
+    fn given_exactly_80_mib_when_checking_memory_then_the_node_fits() {
+        let total_bytes = 80 * MIB;
+
+        let result = check_memory_budget(id(1), total_bytes);
+
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn given_one_byte_over_80_mib_when_checking_memory_then_the_node_is_rejected() {
+        let limit = 80 * MIB;
+
+        let error = check_memory_budget(id(2), limit + 1).unwrap_err();
+
+        assert_eq!(
+            error,
+            DeploymentError::MemoryBudgetExceeded {
+                node: id(2),
+                required_bytes: limit + 1,
+                available_bytes: limit,
+            }
+        );
+    }
+
     fn three_nodes() -> Topology {
         let nodes = (1..=3)
             .map(|n| NodeDescriptor {
@@ -302,6 +429,17 @@ mod tests {
             rate_mbps: RateMbps::try_from(50).unwrap(),
         };
         Topology::new(nodes, vec![route_to(3), route_to(2)]).unwrap()
+    }
+
+    #[test]
+    fn given_two_peers_when_sizing_memory_then_only_the_sender_needs_repair_bitmaps() {
+        let topology = three_nodes();
+
+        let sender = calculate_memory_bytes(id(1), topology.routes()).unwrap();
+        let receiver = calculate_memory_bytes(id(2), topology.routes()).unwrap();
+
+        assert_eq!(sender, 2_129_920 + 256 + 38_400);
+        assert_eq!(receiver, 1_064_960 + 38_400);
     }
 
     #[test]

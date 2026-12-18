@@ -3,6 +3,9 @@
 //! Both peers must agree on these layouts. The codec and bandwidth accounting
 //! should share these sizes so a layout change is reflected in both places.
 
+/// Maximum TTN2 packet size, including its header and excluding UDP and IP headers.
+pub const MAX_DATAGRAM_BYTES: usize = 1_200;
+
 /// Every TTN2 packet starts with 16 bytes of framing and route information
 /// followed by two 16-byte session nonces.
 pub const HEADER_BYTES: usize = 48;
