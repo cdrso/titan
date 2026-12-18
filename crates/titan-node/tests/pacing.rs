@@ -33,6 +33,26 @@ fn given_476_of_500_mbps_when_deploying_the_receiver_then_the_sender_is_over_bud
 }
 
 #[test]
+fn given_the_maximum_rate_when_deploying_then_the_error_reports_full_bits_per_second() {
+    let mut sender = node(1);
+    sender.egress_mbps = RateMbps::try_from(100_000).unwrap();
+    let mut route = prices();
+    route.rate_mbps = sender.egress_mbps;
+    let topology = Topology::new(vec![sender, node(2)], vec![route]).unwrap();
+
+    let error = Deployment::new(topology, id(1)).unwrap_err();
+
+    assert_eq!(
+        error,
+        DeploymentError::DataBudgetExceeded {
+            node: id(1),
+            required_bps: 100_000_000_000,
+            available_bps: 95_000_000_000,
+        }
+    );
+}
+
+#[test]
 fn given_two_readers_on_one_route_when_deploying_then_one_status_budget_suffices() {
     let mut receiver = node(2);
     receiver.egress_mbps = RateMbps::try_from(3).unwrap();

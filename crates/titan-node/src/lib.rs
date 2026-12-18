@@ -184,6 +184,11 @@ impl RateMbps {
     pub fn get(self) -> u32 {
         self.0.get()
     }
+
+    /// Convert to bits per second, widening before multiplication.
+    fn as_bps(self) -> u64 {
+        u64::from(self.get()) * 1_000_000
+    }
 }
 
 /// Limits how many messages a publisher can have outstanding on one route.

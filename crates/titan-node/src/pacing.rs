@@ -19,7 +19,7 @@ pub(crate) const DATA_PERCENT: u64 = 100 - CONTROL_PERCENT;
 const IDLE_INTERVAL_MS: u64 = 10;
 
 /// Budget a whole number of packets per second for each idle route end.
-pub(crate) const IDLE_PACKETS_PER_SECOND: u64 = 1_000_u64.div_ceil(IDLE_INTERVAL_MS);
+const IDLE_PACKETS_PER_SECOND: u64 = 1_000_u64.div_ceil(IDLE_INTERVAL_MS);
 
 /// Bytes of link time per packet beyond the TTN2 payload on untagged Ethernet.
 /// UDP adds 8 bytes, IPv4 adds 20, and Ethernet adds 14 for the header, 4 for
@@ -28,7 +28,13 @@ pub(crate) const IDLE_PACKETS_PER_SECOND: u64 = 1_000_u64.div_ceil(IDLE_INTERVAL
 const PACKET_OVERHEAD_BYTES: u64 = 8 + 20 + 14 + 4 + 8 + 12;
 
 /// Wire cost of one idle sender's HEARTBEAT, in bytes.
-pub(crate) const HEARTBEAT_WIRE_BYTES: u64 = HEARTBEAT_BYTES as u64 + PACKET_OVERHEAD_BYTES;
+const HEARTBEAT_WIRE_BYTES: u64 = HEARTBEAT_BYTES as u64 + PACKET_OVERHEAD_BYTES;
 
 /// Wire cost of one idle receiver's STATUS, in bytes.
-pub(crate) const STATUS_WIRE_BYTES: u64 = STATUS_BYTES as u64 + PACKET_OVERHEAD_BYTES;
+const STATUS_WIRE_BYTES: u64 = STATUS_BYTES as u64 + PACKET_OVERHEAD_BYTES;
+
+/// Outbound bits per second for one idle sending route.
+pub(crate) const IDLE_HEARTBEAT_BPS: u64 = HEARTBEAT_WIRE_BYTES * 8 * IDLE_PACKETS_PER_SECOND;
+
+/// Outbound bits per second for one idle receiving route, shared by all its readers.
+pub(crate) const IDLE_STATUS_BPS: u64 = STATUS_WIRE_BYTES * 8 * IDLE_PACKETS_PER_SECOND;

@@ -1,6 +1,4 @@
-use crate::pacing::{
-    CONTROL_PERCENT, DATA_PERCENT, HEARTBEAT_WIRE_BYTES, IDLE_PACKETS_PER_SECOND, STATUS_WIRE_BYTES,
-};
+use crate::pacing::{CONTROL_PERCENT, DATA_PERCENT, IDLE_HEARTBEAT_BPS, IDLE_STATUS_BPS};
 use crate::{Endpoint, NodeDescriptor, NodeId, RouteDescriptor, RouteId, Topology};
 use std::ops::RangeInclusive;
 use titan_protocol::MAX_DATAGRAM_BYTES;
@@ -49,6 +47,19 @@ pub enum Direction {
     Sender,
     /// The local node hosts the required readers.
     Receiver,
+}
+
+impl RouteDescriptor {
+    /// Returns the node's direction and peer ID, or `None` if it is outside this route.
+    fn role_for(&self, node: NodeId) -> Option<(Direction, NodeId)> {
+        if self.source == node {
+            Some((Direction::Sender, self.destination))
+        } else if self.destination == node {
+            Some((Direction::Receiver, self.source))
+        } else {
+            None
+        }
+    }
 }
 
 /// A failure to prepare the configuration for a particular node.
@@ -153,13 +164,14 @@ fn check_limits(topology: &Topology) -> Result<(), DeploymentError> {
         let mut routes = 0;
         let mut clients = 0;
         for route in &topology.routes {
-            if route.source == node.id {
-                routes += 1;
-                clients += 1;
-            } else if route.destination == node.id {
-                routes += 1;
-                clients += route.readers.len();
-            }
+            let Some((direction, _)) = route.role_for(node.id) else {
+                continue;
+            };
+            routes += 1;
+            clients += match direction {
+                Direction::Sender => 1,
+                Direction::Receiver => route.readers.len(),
+            };
         }
         if routes > MAX_ROUTES_PER_NODE {
             return Err(DeploymentError::TooManyRoutes {
@@ -180,22 +192,23 @@ fn check_limits(topology: &Topology) -> Result<(), DeploymentError> {
 /// Check every node before resolving the deployment for one participant.
 /// The route and rate limits bound the sums well within `u64`.
 fn check_bandwidth(topology: &Topology) -> Result<(), DeploymentError> {
-    const BITS_PER_MEGABIT: u64 = 1_000_000;
-
     for node in topology.nodes() {
-        let egress_bps = u64::from(node.egress_mbps.get()) * BITS_PER_MEGABIT;
+        let egress_bps = node.egress_mbps.as_bps();
         let data_budget = egress_bps * DATA_PERCENT / 100;
         let control_budget = egress_bps * CONTROL_PERCENT / 100;
 
         let mut data_bps = 0;
         let mut control_bps = 0;
         for route in topology.routes() {
-            if route.source == node.id {
-                data_bps += u64::from(route.rate_mbps.get()) * BITS_PER_MEGABIT;
-                control_bps += HEARTBEAT_WIRE_BYTES * 8 * IDLE_PACKETS_PER_SECOND;
-            } else if route.destination == node.id {
-                // One STATUS reports the entire reader group's progress.
-                control_bps += STATUS_WIRE_BYTES * 8 * IDLE_PACKETS_PER_SECOND;
+            let Some((direction, _)) = route.role_for(node.id) else {
+                continue;
+            };
+            match direction {
+                Direction::Sender => {
+                    data_bps += route.rate_mbps.as_bps();
+                    control_bps += IDLE_HEARTBEAT_BPS;
+                }
+                Direction::Receiver => control_bps += IDLE_STATUS_BPS,
             }
         }
 
@@ -234,7 +247,6 @@ fn calculate_memory_bytes(
 ) -> Result<u64, DeploymentError> {
     let total = routes
         .iter()
-        .filter(|route| route.source == node || route.destination == node)
         .try_fold(IO_WORKSPACE_BYTES, |total, route| {
             add_route_bytes(total, node, route)
         })
@@ -245,13 +257,15 @@ fn calculate_memory_bytes(
 }
 
 fn add_route_bytes(total: u64, node: NodeId, route: &RouteDescriptor) -> Option<u64> {
+    let Some((direction, _)) = route.role_for(node) else {
+        return Some(total);
+    };
     // All readers on a route share one receive ring. Only the sender tracks repairs.
     let slots = u64::from(route.window.get());
     let ring = slots.checked_mul(SLOT_BYTES)?;
-    let bitmap = if route.source == node {
-        slots.div_ceil(8)
-    } else {
-        0
+    let bitmap = match direction {
+        Direction::Sender => slots.div_ceil(8),
+        Direction::Receiver => 0,
     };
     total.checked_add(ring)?.checked_add(bitmap)
 }
@@ -292,13 +306,7 @@ impl Deployment {
         let routes = routes
             .into_iter()
             .filter_map(|descriptor| {
-                let (direction, peer_id) = if descriptor.source == local_id {
-                    (Direction::Sender, descriptor.destination)
-                } else if descriptor.destination == local_id {
-                    (Direction::Receiver, descriptor.source)
-                } else {
-                    return None;
-                };
+                let (direction, peer_id) = descriptor.role_for(local_id)?;
                 let peer = nodes
                     .iter()
                     .find(|node| node.id == peer_id)
