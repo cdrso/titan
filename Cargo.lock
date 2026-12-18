@@ -247,6 +247,7 @@ dependencies = [
  "clap",
  "thiserror",
  "titan-node",
+ "titan-protocol",
  "toml",
 ]
 
