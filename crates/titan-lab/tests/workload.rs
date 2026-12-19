@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use titan_lab::{
-    EventRate, MessageSpec, PayloadLen, PayloadMode, ScheduledEvent, TraceEntry, WorkloadError,
-    replay, schedule,
+    EventRate, MessageSpec, PayloadLen, PayloadMode, Replay, Schedule, ScheduledEvent, TraceEntry,
+    WorkloadError,
 };
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -148,7 +148,7 @@ fn given_an_invalid_event_rate_when_converting_then_it_is_rejected() {
 fn given_an_empty_pattern_when_scheduling_then_it_is_rejected() {
     let rate = EventRate::try_from(1).unwrap();
 
-    let result = schedule(&[], 1_000_000_000, rate, NonZeroU32::MIN);
+    let result = Schedule::new(&[], 1_000_000_000, rate, NonZeroU32::MIN);
 
     assert!(matches!(result, Err(WorkloadError::EmptyPattern)));
 }
@@ -158,7 +158,9 @@ fn given_less_than_one_event_interval_when_scheduling_then_no_events_are_emitted
     let pattern = [message(7, 32)];
     let rate = EventRate::try_from(1).unwrap();
 
-    let workload = schedule(&pattern, 999_999_999, rate, NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, 999_999_999, rate, NonZeroU32::MIN)
+        .unwrap()
+        .workload();
 
     assert_eq!(workload.into_iter().next(), None);
 }
@@ -169,8 +171,9 @@ fn given_a_fractional_interval_when_scheduling_then_bursts_use_the_same_truncate
     let rate = EventRate::try_from(9).unwrap();
     let burst = NonZeroU32::new(4).unwrap();
 
-    let times: Vec<_> = schedule(&pattern, 2_000_000_000, rate, burst)
+    let times: Vec<_> = Schedule::new(&pattern, 2_000_000_000, rate, burst)
         .unwrap()
+        .workload()
         .into_iter()
         .map(|event| event.scheduled_ns)
         .collect();
@@ -189,8 +192,9 @@ fn given_a_mixed_pattern_when_scheduling_then_ids_span_routes_and_fractional_eve
     let pattern = [message(7, 32), message(8, 65)];
     let rate = EventRate::try_from(100).unwrap();
 
-    let events: Vec<_> = schedule(&pattern, 35_000_000, rate, NonZeroU32::MIN)
+    let events: Vec<_> = Schedule::new(&pattern, 35_000_000, rate, NonZeroU32::MIN)
         .unwrap()
+        .workload()
         .into_iter()
         .map(|event| (event.id, event.scheduled_ns, event.message))
         .collect();
@@ -211,8 +215,9 @@ fn given_a_repeating_pattern_when_a_new_burst_starts_then_the_pattern_continues(
     let rate = EventRate::try_from(100).unwrap();
     let burst = NonZeroU32::new(3).unwrap();
 
-    let events: Vec<_> = schedule(&pattern, 50_000_000, rate, burst)
+    let events: Vec<_> = Schedule::new(&pattern, 50_000_000, rate, burst)
         .unwrap()
+        .workload()
         .into_iter()
         .map(|event| (event.id, event.scheduled_ns, event.message))
         .collect();
@@ -230,12 +235,29 @@ fn given_a_repeating_pattern_when_a_new_burst_starts_then_the_pattern_continues(
 }
 
 #[test]
+fn given_a_schedule_when_traversals_overlap_then_they_yield_the_same_events() {
+    let pattern = [message(7, 32), message(8, 44)];
+    let rate = EventRate::try_from(5).unwrap();
+    let burst = NonZeroU32::new(2).unwrap();
+    let schedule = Schedule::new(&pattern, 1_000_000_000, rate, burst).unwrap();
+    let mut publisher = schedule.workload().into_iter();
+
+    let first = publisher.next().unwrap();
+    let reader: Vec<_> = schedule.workload().into_iter().collect();
+
+    assert_eq!(reader.len(), 5);
+    assert_eq!(reader[0], first);
+    assert_eq!(publisher.collect::<Vec<_>>(), reader[1..]);
+}
+
+#[test]
 fn given_maximum_inputs_when_scheduling_then_the_first_burst_is_available_without_overflow() {
     let pattern = [message(7, 8)];
     let rate = EventRate::try_from(1_000_000_000).unwrap();
 
-    let mut events = schedule(&pattern, u64::MAX, rate, NonZeroU32::MAX)
+    let mut events = Schedule::new(&pattern, u64::MAX, rate, NonZeroU32::MAX)
         .unwrap()
+        .workload()
         .into_iter();
 
     assert_eq!(events.next().unwrap().scheduled_ns, 0);
@@ -259,8 +281,9 @@ fn given_tied_timestamps_when_replaying_then_file_order_and_lengths_are_preserve
         },
     ];
 
-    let events: Vec<_> = replay(&trace, 6, NonZeroU32::MIN)
+    let events: Vec<_> = Replay::new(&trace, 6, NonZeroU32::MIN)
         .unwrap()
+        .workload()
         .into_iter()
         .collect();
 
@@ -273,13 +296,30 @@ fn given_tied_timestamps_when_replaying_then_file_order_and_lengths_are_preserve
 }
 
 #[test]
+fn given_a_replay_when_traversals_overlap_then_they_preserve_the_same_tied_events() {
+    let trace = [message(7, 20), message(8, 44)].map(|message| TraceEntry {
+        scheduled_ns: 5,
+        message,
+    });
+    let replay = Replay::new(&trace, 6, NonZeroU32::MIN).unwrap();
+    let mut publisher = replay.workload().into_iter();
+
+    let first = publisher.next().unwrap();
+    let reader: Vec<_> = replay.workload().into_iter().collect();
+
+    assert_eq!(reader.len(), trace.len());
+    assert_eq!(reader[0], first);
+    assert_eq!(publisher.collect::<Vec<_>>(), reader[1..]);
+}
+
+#[test]
 fn given_decreasing_times_when_replaying_then_the_first_invalid_index_is_reported() {
     let trace = [0, 5, 5, 4, 3].map(|scheduled_ns| TraceEntry {
         scheduled_ns,
         message: message(7, 20),
     });
 
-    let result = replay(&trace, 6, NonZeroU32::MIN);
+    let result = Replay::new(&trace, 6, NonZeroU32::MIN);
 
     assert!(matches!(result, Err(WorkloadError::TimeWentBackwards(3))));
 }
@@ -292,7 +332,7 @@ fn given_an_event_at_or_after_the_end_when_replaying_then_the_trace_is_rejected(
             message: message(7, 20),
         });
 
-        let result = replay(&trace, 10, NonZeroU32::MIN);
+        let result = Replay::new(&trace, 10, NonZeroU32::MIN);
 
         assert_eq!(
             result.err(),

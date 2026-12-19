@@ -61,7 +61,7 @@ pub struct MessageSpec {
     pub payload_len: PayloadLen,
 }
 
-/// One recorded offer. [`replay`] uses its position in the trace as its event ID.
+/// One recorded offer. [`Replay`] uses its position in the trace as its event ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceEntry {
     /// Nanoseconds from the start of the run.
@@ -79,7 +79,8 @@ pub struct ScheduledEvent {
 
 /// A lazy event stream with its nominal duration and maximum offer size.
 ///
-/// Pass the workload to [`runner::run`] or inspect its events with
+/// Create a fresh workload for each participant with [`Schedule::workload`]
+/// or [`Replay::workload`]. Pass it to [`runner::run`] or inspect its events with
 /// [`into_iter`](IntoIterator::into_iter). Iteration consumes the workload,
 /// so a partially read schedule cannot be run.
 pub struct Workload<I> {
@@ -144,89 +145,126 @@ fn splitmix64(state: &mut u64) -> u64 {
     word ^ (word >> 31)
 }
 
-/// Repeat a message pattern at a fixed offered rate, independently of delivery.
+/// A repeating message pattern offered at a fixed rate, independently of delivery.
 /// A burst size of one gives steady traffic. The final burst can be shorter.
-///
-/// Round the event count down to whole events and the interval between bursts
-/// down to whole nanoseconds. The first burst is due at zero. All events in
-/// a burst share its scheduled time.
-pub fn schedule(
-    pattern: &[MessageSpec],
+pub struct Schedule<'a> {
+    pattern: &'a [MessageSpec],
     duration_ns: u64,
     rate: EventRate,
     burst_size: NonZeroU32,
-) -> Result<Workload<impl Iterator<Item = ScheduledEvent>>, WorkloadError> {
-    if pattern.is_empty() {
-        return Err(WorkloadError::EmptyPattern);
-    }
-
-    // The rate cap guarantees count <= duration_ns. Widen before multiplying.
-    let rate = u64::from(rate.0.get());
-    let count = u128::from(duration_ns) * u128::from(rate) / u128::from(NANOS_PER_SECOND);
-    let burst = u64::from(burst_size.get());
-    let interval_ns = NANOS_PER_SECOND * burst / rate;
-
-    // Advance time once per burst to avoid dividing every event ID by the burst size.
-    let mut remaining = burst;
-    let mut scheduled_ns = 0;
-    let ids = 0..count as u64;
-    let events = ids
-        .zip(pattern.iter().copied().cycle())
-        .map(move |(id, message)| {
-            if remaining == 0 {
-                scheduled_ns += interval_ns;
-                remaining = burst;
-            }
-            remaining -= 1;
-
-            ScheduledEvent {
-                id,
-                scheduled_ns,
-                message,
-            }
-        });
-    Ok(Workload {
-        events,
-        duration_ns,
-        max_burst: burst_size,
-    })
 }
 
-/// Replay entries in file order. Timestamps must be nondecreasing and fall
-/// within `0..duration_ns`. Tied events share a timestamp even when split
-/// across multiple offers of at most `max_burst` events each.
-pub fn replay(
-    trace: &[TraceEntry],
+impl<'a> Schedule<'a> {
+    /// Schedule a nonempty pattern for the given duration at a rate shared by all routes.
+    pub fn new(
+        pattern: &'a [MessageSpec],
+        duration_ns: u64,
+        rate: EventRate,
+        burst_size: NonZeroU32,
+    ) -> Result<Self, WorkloadError> {
+        if pattern.is_empty() {
+            return Err(WorkloadError::EmptyPattern);
+        }
+        Ok(Self {
+            pattern,
+            duration_ns,
+            rate,
+            burst_size,
+        })
+    }
+
+    /// Generate an independent sequence starting at event zero.
+    ///
+    /// Round the event count down to whole events and the interval between bursts
+    /// down to whole nanoseconds. The first burst is due at zero. All events in
+    /// a burst share its scheduled time.
+    pub fn workload(&self) -> Workload<impl Iterator<Item = ScheduledEvent> + use<'a>> {
+        // The rate cap guarantees count <= duration_ns. Widen before multiplying.
+        let rate = u64::from(self.rate.0.get());
+        let count = u128::from(self.duration_ns) * u128::from(rate) / u128::from(NANOS_PER_SECOND);
+        let burst = u64::from(self.burst_size.get());
+        let interval_ns = NANOS_PER_SECOND * burst / rate;
+
+        // Advance time once per burst to avoid dividing every event ID by the burst size.
+        let mut remaining = burst;
+        let mut scheduled_ns = 0;
+        let ids = 0..count as u64;
+        let events = ids
+            .zip(self.pattern.iter().copied().cycle())
+            .map(move |(id, message)| {
+                if remaining == 0 {
+                    scheduled_ns += interval_ns;
+                    remaining = burst;
+                }
+                remaining -= 1;
+
+                ScheduledEvent {
+                    id,
+                    scheduled_ns,
+                    message,
+                }
+            });
+        Workload {
+            events,
+            duration_ns: self.duration_ns,
+            max_burst: self.burst_size,
+        }
+    }
+}
+
+/// A validated trace replayed in file order. Tied events keep their timestamp
+/// even when split across offers of at most `max_burst` events each.
+pub struct Replay<'a> {
+    trace: &'a [TraceEntry],
     duration_ns: u64,
     max_burst: NonZeroU32,
-) -> Result<Workload<impl Iterator<Item = ScheduledEvent>>, WorkloadError> {
-    let mut previous_ns = 0;
-    for (index, entry) in trace.iter().enumerate() {
-        if entry.scheduled_ns < previous_ns {
-            return Err(WorkloadError::TimeWentBackwards(index));
+}
+
+impl<'a> Replay<'a> {
+    /// Check once that timestamps are nondecreasing and fall within `0..duration_ns`.
+    pub fn new(
+        trace: &'a [TraceEntry],
+        duration_ns: u64,
+        max_burst: NonZeroU32,
+    ) -> Result<Self, WorkloadError> {
+        let mut previous_ns = 0;
+        for (index, entry) in trace.iter().enumerate() {
+            if entry.scheduled_ns < previous_ns {
+                return Err(WorkloadError::TimeWentBackwards(index));
+            }
+            if entry.scheduled_ns >= duration_ns {
+                return Err(WorkloadError::OutsideDuration {
+                    index,
+                    scheduled_ns: entry.scheduled_ns,
+                    duration_ns,
+                });
+            }
+            previous_ns = entry.scheduled_ns;
         }
-        if entry.scheduled_ns >= duration_ns {
-            return Err(WorkloadError::OutsideDuration {
-                index,
-                scheduled_ns: entry.scheduled_ns,
-                duration_ns,
-            });
-        }
-        previous_ns = entry.scheduled_ns;
+        Ok(Self {
+            trace,
+            duration_ns,
+            max_burst,
+        })
     }
-    let events = trace
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| ScheduledEvent {
-            id: index as EventId,
-            scheduled_ns: entry.scheduled_ns,
-            message: entry.message,
-        });
-    Ok(Workload {
-        events,
-        duration_ns,
-        max_burst,
-    })
+
+    /// Start at the first entry with an independent iterator over the validated trace.
+    pub fn workload(&self) -> Workload<impl Iterator<Item = ScheduledEvent> + use<'a>> {
+        let events = self
+            .trace
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| ScheduledEvent {
+                id: index as EventId,
+                scheduled_ns: entry.scheduled_ns,
+                message: entry.message,
+            });
+        Workload {
+            events,
+            duration_ns: self.duration_ns,
+            max_burst: self.max_burst,
+        }
+    }
 }
 
 /// Invalid benchmark inputs or insufficient payload storage.

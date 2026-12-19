@@ -1,6 +1,6 @@
 use std::{cell::Cell, num::NonZeroU32};
 use titan_lab::runner::{Offer, OfferFailure, RunFailure, RunStats, TransportAdapter, run};
-use titan_lab::{EventRate, MessageSpec, PayloadLen, ScheduledEvent, TraceEntry, replay, schedule};
+use titan_lab::{EventRate, MessageSpec, PayloadLen, Replay, Schedule, ScheduledEvent, TraceEntry};
 use titan_node::RouteId;
 
 const SECOND: u64 = 1_000_000_000;
@@ -78,7 +78,9 @@ impl TransportAdapter for Script<'_> {
 #[test]
 fn given_an_empty_schedule_when_running_then_no_events_are_offered_or_polled() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND - 1, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND - 1, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script::default();
 
     let stats = run(workload, clock([0, 0]), &mut io).unwrap();
@@ -92,7 +94,9 @@ fn given_an_empty_schedule_when_running_then_no_events_are_offered_or_polled() {
 fn given_a_late_wakeup_when_catching_up_then_original_burst_times_are_preserved() {
     let burst = NonZeroU32::new(4).unwrap();
     let pattern = [message()];
-    let workload = schedule(&pattern, 2 * SECOND, rate(9), burst).unwrap();
+    let workload = Schedule::new(&pattern, 2 * SECOND, rate(9), burst)
+        .unwrap()
+        .workload();
     let mut io = Script::default();
     let now = clock([1000, 1000, 1750, 2400, 2950, 2950, 2950, 2950].map(|ms| ms * 1_000_000));
 
@@ -126,7 +130,9 @@ fn given_partial_sends_when_retrying_then_only_the_unsent_suffix_is_offered_afte
             payload_len: PayloadLen::try_from(44).unwrap(),
         },
     ];
-    let workload = schedule(&pattern, SECOND, rate(30), burst).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(30), burst)
+        .unwrap()
+        .workload();
     let mut io = Script {
         accept: vec![Ok(15), Ok(10), Ok(5)].into_iter(),
         ..Script::default()
@@ -157,7 +163,9 @@ fn given_partial_sends_when_retrying_then_only_the_unsent_suffix_is_offered_afte
 fn given_a_partial_send_when_the_retry_fails_then_all_accepted_events_are_counted() {
     let burst = NonZeroU32::new(30).unwrap();
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(30), burst).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(30), burst)
+        .unwrap()
+        .workload();
     let failure = OfferFailure {
         accepted: 10,
         error: Disconnected,
@@ -187,7 +195,9 @@ fn given_a_partial_send_when_the_retry_fails_then_all_accepted_events_are_counte
 fn given_a_failed_poll_when_draining_then_the_last_completion_count_is_preserved() {
     let burst = NonZeroU32::new(2).unwrap();
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(2), burst).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), burst)
+        .unwrap()
+        .workload();
     let mut io = Script {
         accept: vec![Ok(1)].into_iter(),
         fail_poll_at: Some(2),
@@ -204,7 +214,9 @@ fn given_a_failed_poll_when_draining_then_the_last_completion_count_is_preserved
 #[test]
 fn given_a_blocked_offer_when_the_reply_arrives_then_the_three_clock_boundaries_differ() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let now_ns = Cell::new(0);
     let mut ticks = [0, 5_000, 25_000, 26_000, 40_000]
         .into_iter()
@@ -239,7 +251,9 @@ fn given_a_blocked_offer_when_the_reply_arrives_then_the_three_clock_boundaries_
 fn given_a_wakeup_during_grace_when_sending_then_replies_are_polled_before_the_late_offer() {
     let pattern = [message()];
     for late in [SECOND, 1_050_000_000, 1_099_999_999] {
-        let workload = schedule(&pattern, SECOND, rate(2), NonZeroU32::MIN).unwrap();
+        let workload = Schedule::new(&pattern, SECOND, rate(2), NonZeroU32::MIN)
+            .unwrap()
+            .workload();
         let mut io = Script::default();
         let now = clock([0, 0, late, late, late, late + SECOND]);
 
@@ -256,7 +270,9 @@ fn given_a_wakeup_during_grace_when_sending_then_replies_are_polled_before_the_l
 #[test]
 fn given_an_offer_started_before_grace_expires_when_it_finishes_late_then_it_counts() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script::default();
     let deadline = 1_100_000_000;
     // Poll during grace, start the offer 1 ns before expiry and finish 1 ns after.
@@ -272,7 +288,9 @@ fn given_an_offer_started_before_grace_expires_when_it_finishes_late_then_it_cou
 #[test]
 fn given_a_blocked_offer_when_grace_expires_then_the_runner_stops_retrying() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script {
         accept: vec![Ok(0)].into_iter(),
         ..Script::default()
@@ -291,7 +309,9 @@ fn given_a_blocked_offer_when_grace_expires_then_the_runner_stops_retrying() {
 fn given_expired_grace_when_the_target_is_missed_then_the_short_run_fails_after_drain() {
     let pattern = [message()];
     let burst = NonZeroU32::new(30).unwrap();
-    let workload = schedule(&pattern, 10 * SECOND, rate(100), burst).unwrap();
+    let workload = Schedule::new(&pattern, 10 * SECOND, rate(100), burst)
+        .unwrap()
+        .workload();
     let mut io = Script {
         accept: vec![Ok(15), Ok(10), Ok(5)].into_iter(),
         ..Script::default()
@@ -325,7 +345,9 @@ fn given_expired_grace_when_the_target_is_missed_then_the_short_run_fails_after_
 #[test]
 fn given_a_missed_send_deadline_when_polling_fails_then_the_transport_error_takes_precedence() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(2), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script {
         fail_poll_at: Some(1),
         ..Script::default()
@@ -342,7 +364,9 @@ fn given_a_missed_send_deadline_when_polling_fails_then_the_transport_error_take
 #[test]
 fn given_a_missed_send_deadline_when_drain_times_out_then_the_send_deadline_takes_precedence() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(2), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script {
         on_poll: Some(&|_| 0),
         ..Script::default()
@@ -368,7 +392,9 @@ fn given_a_missed_send_deadline_when_drain_times_out_then_the_send_deadline_take
 #[test]
 fn given_excess_completions_when_waiting_then_the_next_offer_is_never_sent() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(2), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script {
         on_poll: Some(&|_| 2),
         ..Script::default()
@@ -386,7 +412,9 @@ fn given_excess_completions_when_waiting_then_the_next_offer_is_never_sent() {
 fn given_a_completed_event_when_the_count_decreases_then_the_last_valid_count_is_kept() {
     let pattern = [message()];
     let burst = NonZeroU32::new(2).unwrap();
-    let workload = schedule(&pattern, SECOND, rate(2), burst).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), burst)
+        .unwrap()
+        .workload();
     let counts = std::cell::RefCell::new([1, 0, 2].into_iter());
     let mut io = Script {
         accept: vec![Ok(1), Ok(0), Ok(1)].into_iter(),
@@ -404,7 +432,9 @@ fn given_a_completed_event_when_the_count_decreases_then_the_last_valid_count_is
 #[test]
 fn given_excess_completions_when_draining_then_the_run_fails() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script {
         on_poll: Some(&|_| 2),
         ..Script::default()
@@ -419,7 +449,9 @@ fn given_excess_completions_when_draining_then_the_run_fails() {
 #[test]
 fn given_a_poll_started_before_drain_expires_when_it_finishes_late_then_the_reply_counts() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let deadline = 3 * SECOND;
     let now = Cell::new(0);
     let mut ticks = [0, 0, 0, deadline - 1].into_iter();
@@ -440,7 +472,9 @@ fn given_a_poll_started_before_drain_expires_when_it_finishes_late_then_the_repl
 #[test]
 fn given_a_missing_reply_when_three_seconds_elapse_then_the_drain_fails() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script {
         on_poll: Some(&|_| 0),
         ..Script::default()
@@ -461,7 +495,7 @@ fn given_tied_trace_times_when_replaying_then_offers_are_bounded_and_never_early
         message: message(),
     });
     let limit = NonZeroU32::new(2).unwrap();
-    let workload = replay(&trace, SECOND, limit).unwrap();
+    let workload = Replay::new(&trace, SECOND, limit).unwrap().workload();
     let mut io = Script::default();
     let now = clock([0, 0, 5, 5, 6, 10, 11, 12]);
 
@@ -479,7 +513,9 @@ fn given_tied_trace_times_when_replaying_then_offers_are_bounded_and_never_early
 fn given_a_partial_offer_when_the_retry_overreports_then_only_valid_progress_is_counted() {
     let burst = NonZeroU32::new(2).unwrap();
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(2), burst).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), burst)
+        .unwrap()
+        .workload();
     let mut io = Script {
         accept: vec![Ok(1), Ok(2)].into_iter(),
         ..Script::default()
@@ -508,7 +544,9 @@ fn given_a_partial_offer_when_the_retry_overreports_then_only_valid_progress_is_
 #[test]
 fn given_a_clock_regression_when_waiting_then_earlier_progress_is_preserved() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(2), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(2), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script::default();
 
     let error = run(workload, clock([0, 1, 5, 4]), &mut io).unwrap_err();
@@ -520,7 +558,9 @@ fn given_a_clock_regression_when_waiting_then_earlier_progress_is_preserved() {
 #[test]
 fn given_a_clock_regression_when_starting_then_all_counters_are_zero() {
     let pattern = [message()];
-    let workload = schedule(&pattern, SECOND, rate(1), NonZeroU32::MIN).unwrap();
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
     let mut io = Script::default();
 
     let error = run(workload, clock([1, 0]), &mut io).unwrap_err();

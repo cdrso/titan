@@ -93,7 +93,7 @@ pub enum RunFailure<E> {
     CompletionMismatch,
 }
 
-/// Execute a finite [schedule](crate::schedule) or [trace](crate::replay).
+/// Execute a workload from a [schedule](crate::Schedule) or [trace](crate::Replay).
 /// Supply a monotonic nanosecond clock. The first reading defines time zero.
 ///
 /// A late wakeup never shifts the schedule. Offers may start until 100 ms
