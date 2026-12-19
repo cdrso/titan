@@ -9,6 +9,7 @@ use titan_node::{ClientId, RouteId, Topology};
 /// belong to this reader's route and event 1 belongs to another route, the
 /// reader must receive 0, 2 and 3 in that order.
 ///
+/// Create a verifier with [`RunSpec::verifier`](crate::RunSpec::verifier).
 /// Call [`verify`](Self::verify) for every delivery and [`finish`](Self::finish)
 /// after draining. The first failure is permanent.
 pub struct ReaderVerifier<I> {
@@ -21,7 +22,7 @@ pub struct ReaderVerifier<I> {
 impl<I: Iterator<Item = ScheduledEvent>> ReaderVerifier<I> {
     /// Resolve the reader's route once. Each reader needs a fresh workload
     /// generated from the same inputs as the publisher.
-    pub fn new(
+    pub(crate) fn new(
         workload: Workload<I>,
         topology: &Topology,
         reader: ClientId,

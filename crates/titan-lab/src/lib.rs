@@ -1,9 +1,11 @@
 //! Deterministic benchmark inputs shared by Titan and the reference transports.
 //! Times are relative to the start of a run. Generating events never reads a clock.
 
+mod run_spec;
 pub mod runner;
 pub mod verifier;
 
+pub use run_spec::RunSpec;
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -80,8 +82,9 @@ pub struct ScheduledEvent {
 
 /// A lazy event stream with its nominal duration and maximum offer size.
 ///
-/// Create a fresh workload for each participant with [`Schedule::workload`]
-/// or [`Replay::workload`]. Pass it to [`runner::run`] or inspect its events with
+/// Use [`RunSpec::workload`] for a benchmark or generate events directly with
+/// [`Schedule::workload`] or [`Replay::workload`] for isolated tests.
+/// Pass the workload to [`runner::run`] or inspect its events with
 /// [`into_iter`](IntoIterator::into_iter). Iteration consumes the workload,
 /// so a partially read schedule cannot be run.
 pub struct Workload<I> {
@@ -281,6 +284,8 @@ pub enum WorkloadError {
     InvalidRate(u32),
     #[error("a repeating workload needs at least one message")]
     EmptyPattern,
+    #[error("workload references route {0}, which is absent from the topology")]
+    UnknownRoute(RouteId),
     #[error("trace time decreased at zero-based index {0}")]
     TimeWentBackwards(usize),
     #[error("trace entry {index} at {scheduled_ns} ns falls outside 0..{duration_ns} ns")]
