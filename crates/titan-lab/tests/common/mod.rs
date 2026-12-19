@@ -1,7 +1,7 @@
 use std::{net::SocketAddrV4, num::NonZeroU32};
 use titan_lab::{EventRate, MessageSpec, PayloadLen, Schedule};
 use titan_node::{
-    Endpoint, NodeDescriptor, RateMbps, RouteDescriptor, Topic, Topology, WindowSize,
+    ClientId, Endpoint, NodeDescriptor, RateMbps, RouteDescriptor, Topic, Topology, WindowSize,
 };
 
 pub fn id(value: u32) -> NonZeroU32 {
@@ -9,6 +9,10 @@ pub fn id(value: u32) -> NonZeroU32 {
 }
 
 pub fn topology() -> Topology {
+    topology_with_price_readers(vec![id(201), id(202)])
+}
+
+pub fn topology_with_price_readers(readers: Vec<ClientId>) -> Topology {
     let nodes = [1, 2].map(|n| NodeDescriptor {
         id: id(n.into()),
         addr: Endpoint::try_from(SocketAddrV4::new([192, 0, 2, n].into(), 9100)).unwrap(),
@@ -22,7 +26,7 @@ pub fn topology() -> Topology {
         source: id(1),
         destination: id(2),
         publisher: id(101),
-        readers: vec![id(201), id(202)],
+        readers,
         window: WindowSize::try_from(1024).unwrap(),
         rate_mbps: RateMbps::try_from(400).unwrap(),
     };

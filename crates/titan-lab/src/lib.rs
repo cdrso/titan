@@ -5,7 +5,7 @@ mod run_spec;
 pub mod runner;
 pub mod verifier;
 
-pub use run_spec::RunSpec;
+pub use run_spec::{ParticipationError, RunSpec};
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
