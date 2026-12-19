@@ -14,6 +14,7 @@ use titan_node::{ClientId, RouteId, Topology};
 /// after draining. The first failure is permanent.
 pub struct ReaderVerifier<I> {
     events: I,
+    reader_id: ClientId,
     route_id: RouteId,
     mode: PayloadMode,
     failure: Option<VerificationError>,
@@ -36,6 +37,7 @@ impl<I: Iterator<Item = ScheduledEvent>> ReaderVerifier<I> {
 
         Ok(Self {
             events: workload.into_iter(),
+            reader_id: reader,
             route_id: route.id,
             mode,
             failure: None,
@@ -53,11 +55,17 @@ impl<I: Iterator<Item = ScheduledEvent>> ReaderVerifier<I> {
         result
     }
 
-    /// Return the first failure or identify the first event still missing.
-    pub fn finish(mut self) -> Result<(), VerificationError> {
-        match self.next_expected()? {
-            Some(event) => Err(VerificationError::MissingEvent(event.id)),
-            None => Ok(()),
+    /// Report this reader's outcome even if an earlier delivery failed.
+    /// An incomplete sequence fails at the first missing event.
+    pub fn finish(mut self) -> ReaderReport {
+        let outcome = match self.next_expected() {
+            Err(error) => Err(error),
+            Ok(Some(event)) => Err(VerificationError::MissingEvent(event.id)),
+            Ok(None) => Ok(()),
+        };
+        ReaderReport {
+            reader_id: self.reader_id,
+            outcome,
         }
     }
 
@@ -68,6 +76,26 @@ impl<I: Iterator<Item = ScheduledEvent>> ReaderVerifier<I> {
         Ok(self
             .events
             .find(|event| event.message.route_id == self.route_id))
+    }
+}
+
+/// One reader's final verification result, including readers on idle routes.
+#[must_use = "keep the report so the run can account for this reader"]
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReaderReport {
+    reader_id: ClientId,
+    outcome: Result<(), VerificationError>,
+}
+
+impl ReaderReport {
+    /// The reader selected when this verifier was created.
+    pub fn reader_id(&self) -> ClientId {
+        self.reader_id
+    }
+
+    /// Success if this reader received exactly its expected sequence.
+    pub fn outcome(&self) -> Result<(), VerificationError> {
+        self.outcome
     }
 }
 

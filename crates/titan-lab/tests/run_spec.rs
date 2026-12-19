@@ -69,9 +69,9 @@ fn given_a_replay_when_publishing_then_readers_check_the_same_messages_and_seed(
     second_prices.verify(id(7), payload).unwrap();
 
     assert_eq!(spec.payload_mode(), mode);
-    assert_eq!(trades.finish(), Ok(()));
-    assert_eq!(prices.finish(), Ok(()));
-    assert_eq!(second_prices.finish(), Ok(()));
+    assert_eq!(trades.finish().outcome(), Ok(()));
+    assert_eq!(prices.finish().outcome(), Ok(()));
+    assert_eq!(second_prices.finish().outcome(), Ok(()));
 }
 
 #[test]
@@ -93,5 +93,5 @@ fn given_a_seeded_replay_when_the_seed_differs_then_the_reader_rejects_the_body(
     let result = reader.verify(event.message.route_id, payload);
 
     assert_eq!(result, Err(VerificationError::CorruptBody(event.id)));
-    assert_eq!(reader.finish(), result);
+    assert_eq!(reader.finish().outcome(), result);
 }

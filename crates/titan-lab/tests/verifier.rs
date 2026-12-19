@@ -38,9 +38,19 @@ fn given_interleaved_routes_when_readers_verify_then_each_expects_its_own_global
         }
         b.verify(id(7), &0_u64.to_le_bytes()).unwrap();
 
-        assert_eq!(a.finish(), Ok(()));
-        assert_eq!(c.finish(), Ok(()));
-        assert_eq!(b.finish(), Err(VerificationError::MissingEvent(2)));
+        let complete = a.finish();
+        let incomplete = b.finish();
+        let trades = c.finish();
+
+        assert_eq!(complete.reader_id(), id(201));
+        assert_eq!(complete.outcome(), Ok(()));
+        assert_eq!(incomplete.reader_id(), id(202));
+        assert_eq!(
+            incomplete.outcome(),
+            Err(VerificationError::MissingEvent(2))
+        );
+        assert_eq!(trades.reader_id(), id(203));
+        assert_eq!(trades.outcome(), Ok(()));
     }
 }
 
@@ -56,8 +66,10 @@ fn given_no_deliveries_when_finishing_then_only_a_reader_with_no_planned_events_
         let idle = prices.finish();
         let missing = trades.finish();
 
-        assert_eq!(idle, Ok(()));
-        assert_eq!(missing, Err(VerificationError::MissingEvent(0)));
+        assert_eq!(idle.reader_id(), id(201));
+        assert_eq!(idle.outcome(), Ok(()));
+        assert_eq!(missing.reader_id(), id(203));
+        assert_eq!(missing.outcome(), Err(VerificationError::MissingEvent(0)));
     }
 }
 
@@ -73,7 +85,7 @@ fn given_a_duplicate_when_the_correct_event_follows_then_the_first_error_survive
 
         let duplicate = reader.verify(id(7), &1_u64.to_le_bytes());
         let next = reader.verify(id(7), &2_u64.to_le_bytes());
-        let verdict = reader.finish();
+        let report = reader.finish();
 
         let failure = Err(VerificationError::WrongId {
             expected: 2,
@@ -81,7 +93,8 @@ fn given_a_duplicate_when_the_correct_event_follows_then_the_first_error_survive
         });
         assert_eq!(duplicate, failure);
         assert_eq!(next, failure);
-        assert_eq!(verdict, failure);
+        assert_eq!(report.reader_id(), id(201));
+        assert_eq!(report.outcome(), failure);
     }
 }
 
@@ -177,7 +190,7 @@ fn given_a_stale_body_with_the_correct_id_when_verifying_then_only_seeded_mode_r
             PayloadMode::Seeded { .. } => Err(VerificationError::CorruptBody(1)),
         };
         assert_eq!(result, expected);
-        assert_eq!(reader.finish(), expected);
+        assert_eq!(reader.finish().outcome(), expected);
     }
 }
 
@@ -198,7 +211,7 @@ fn given_variable_lengths_when_verifying_seeded_events_then_each_uses_its_own_id
         reader.verify(id(7), payload).unwrap();
     }
 
-    assert_eq!(reader.finish(), Ok(()));
+    assert_eq!(reader.finish().outcome(), Ok(()));
 }
 
 #[test]
@@ -229,5 +242,5 @@ fn given_a_complete_sequence_when_an_extra_event_arrives_then_the_verdict_fails(
     let result = reader.verify(id(7), &0_u64.to_le_bytes());
 
     assert_eq!(result, Err(VerificationError::UnexpectedDelivery));
-    assert_eq!(reader.finish(), result);
+    assert_eq!(reader.finish().outcome(), result);
 }
