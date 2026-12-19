@@ -1,5 +1,6 @@
 use std::{cell::Cell, num::NonZeroU32};
 use titan_lab::runner::{Offer, OfferFailure, RunFailure, RunStats, TransportAdapter, run};
+use titan_lab::timing::{DelayDistribution, OfferTimings};
 use titan_lab::{EventRate, MessageSpec, PayloadLen, Replay, Schedule, ScheduledEvent, TraceEntry};
 use titan_node::RouteId;
 
@@ -198,6 +199,95 @@ fn given_equal_timestamps_when_retrying_then_only_new_bursts_are_first_attempts(
             (2, 1, 1, false),
         ]
     );
+}
+
+fn assert_delays(distribution: &DelayDistribution, expected: &[(u64, u64)]) {
+    let mut buckets = distribution.buckets();
+    for &(delay_ns, events) in expected {
+        let (range, count) = buckets.next().expect("missing delay");
+        assert!(
+            range.contains(&delay_ns),
+            "expected {delay_ns} ns, got {range:?}"
+        );
+        assert_eq!(count, events);
+    }
+    assert_eq!(buckets.next(), None);
+}
+
+#[test]
+fn given_partial_acceptance_when_recording_timings_then_each_event_counts_once() {
+    let trace = [TraceEntry {
+        scheduled_ns: 100,
+        message: message(),
+    }; 30];
+    let workload = Replay::new(&trace, SECOND, NonZeroU32::new(30).unwrap())
+        .unwrap()
+        .workload();
+    let mut io = Script {
+        accept: vec![Ok(15), Ok(10), Ok(5)].into_iter(),
+        ..Script::default()
+    };
+    let now = clock([0, 105, 112, 125, 130, 140]);
+    let mut timings = OfferTimings::default();
+
+    run(workload, now, &mut io, |observation| {
+        timings.record(observation)
+    })
+    .unwrap();
+
+    assert_delays(&timings.first_attempt_lag, &[(5, 30)]);
+    assert_delays(&timings.retry_delay, &[(0, 15), (7, 10), (20, 5)]);
+    assert_delays(&timings.acceptance_lag, &[(5, 15), (12, 10), (25, 5)]);
+    assert_eq!(timings.retried_events, 15);
+}
+
+#[test]
+fn given_a_retry_at_the_same_instant_when_recording_then_the_event_still_counts_as_retried() {
+    let pattern = [message()];
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
+    let mut io = Script {
+        accept: vec![Ok(0), Ok(1)].into_iter(),
+        ..Script::default()
+    };
+    let now = clock([0, 25_000, 25_000, 26_000, 27_000]);
+    let mut timings = OfferTimings::default();
+
+    run(workload, now, &mut io, |observation| {
+        timings.record(observation)
+    })
+    .unwrap();
+
+    assert_eq!(timings.first_attempt_lag.count(), 1);
+    assert_eq!(timings.acceptance_lag.max_ns(), Some(25_000));
+    assert_eq!(timings.retry_delay.max_ns(), Some(0));
+    assert_eq!(timings.retried_events, 1);
+}
+
+#[test]
+fn given_a_blocked_event_when_grace_expires_then_only_first_attempt_lag_is_recorded() {
+    let pattern = [message()];
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
+    let mut io = Script {
+        accept: vec![Ok(0)].into_iter(),
+        ..Script::default()
+    };
+    let deadline = 1_100_000_000;
+    let now = clock([0, 5, deadline, deadline]);
+    let mut timings = OfferTimings::default();
+
+    let error = run(workload, now, &mut io, |observation| {
+        timings.record(observation)
+    })
+    .unwrap_err();
+
+    assert_eq!(error.cause, RunFailure::SendDeadline);
+    assert_eq!(timings.first_attempt_lag.max_ns(), Some(5));
+    assert_eq!(timings.retry_delay.count(), 0);
+    assert_eq!(timings.acceptance_lag.max_ns(), None);
 }
 
 #[test]

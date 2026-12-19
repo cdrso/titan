@@ -8,6 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+hdrhistogram = { version = "7.6.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"
 titan-node = { path = "crates/titan-node" }

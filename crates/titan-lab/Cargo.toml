@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 clap.workspace = true
+hdrhistogram.workspace = true
 thiserror.workspace = true
 titan-node.workspace = true
 titan-protocol.workspace = true

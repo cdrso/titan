@@ -3,6 +3,7 @@
 
 mod run_spec;
 pub mod runner;
+pub mod timing;
 pub mod verifier;
 
 pub use run_spec::{ParticipationError, RunSpec};
