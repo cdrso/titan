@@ -8,7 +8,7 @@ const DRAIN_NS: u64 = 3 * NANOS_PER_SECOND;
 
 /// One attempt to send a burst or its outstanding suffix. All times are
 /// relative to the start of the run and stay outside the message payload.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Offer<'a> {
     /// Events sharing one scheduled time, in their original order.
     pub events: &'a [ScheduledEvent],
@@ -16,6 +16,18 @@ pub struct Offer<'a> {
     pub first_attempt_ns: u64,
     /// When the runner made this particular attempt.
     pub attempt_ns: u64,
+}
+
+/// One offer and the progress the transport reported for that attempt.
+#[derive(Debug)]
+pub struct OfferObservation<'a> {
+    /// The exact events and timestamps passed to the transport.
+    pub offer: Offer<'a>,
+    /// Number of events accepted from the start of this offer, possibly zero.
+    pub accepted: usize,
+    /// True when retrying the pending part of a burst. Consecutive attempts
+    /// can have identical timestamps, even across burst boundaries.
+    pub is_retry: bool,
 }
 
 /// A terminal failure can occur after part of an offer has been accepted.
@@ -101,13 +113,19 @@ pub enum RunFailure<E> {
 /// for outstanding replies. Each call must start strictly before its deadline.
 /// Its result still counts if the call returns after the deadline.
 /// A terminal adapter error stops the run immediately, without retries or drain.
+///
+/// The runner calls `record` after validating each acceptance count, including
+/// progress reported with a terminal error. Invalid counts fail the run before
+/// calling `record`. The callback runs inline, so its work can delay the
+/// next attempt. Pass `|_| {}` to run without instrumentation.
 pub fn run<A: TransportAdapter>(
     workload: Workload<impl Iterator<Item = ScheduledEvent>>,
     clock_ns: impl FnMut() -> u64,
     transport: &mut A,
+    record: impl FnMut(OfferObservation<'_>),
 ) -> Result<RunStats, RunError<A::Error>> {
     let mut stats = RunStats::default();
-    match execute(workload, clock_ns, transport, &mut stats) {
+    match execute(workload, clock_ns, transport, record, &mut stats) {
         Ok(()) => Ok(stats),
         Err(cause) => Err(RunError { cause, stats }),
     }
@@ -129,6 +147,7 @@ fn execute<A: TransportAdapter>(
     workload: Workload<impl Iterator<Item = ScheduledEvent>>,
     mut clock_ns: impl FnMut() -> u64,
     transport: &mut A,
+    mut record: impl FnMut(OfferObservation<'_>),
     stats: &mut RunStats,
 ) -> Result<(), RunFailure<A::Error>> {
     let Workload {
@@ -187,15 +206,17 @@ fn execute<A: TransportAdapter>(
         }
         let first_attempt_ns = now;
         let mut pending = burst.as_slice();
+        let mut is_retry = false;
         while !pending.is_empty() {
             if now >= deadline_ns {
                 break 'send Err(RunFailure::SendDeadline);
             }
-            let result = transport.offer(Offer {
+            let offer = Offer {
                 events: pending,
                 first_attempt_ns,
                 attempt_ns: now,
-            });
+            };
+            let result = transport.offer(offer);
             let accepted = match &result {
                 Ok(count) => *count,
                 Err(failure) => failure.accepted,
@@ -210,9 +231,15 @@ fn execute<A: TransportAdapter>(
 
             stats.accepted += accepted as u64;
             stats.partial_offers += u64::from(partial);
+            record(OfferObservation {
+                offer,
+                accepted,
+                is_retry,
+            });
             result.map_err(RunFailure::Offer)?;
 
             if partial {
+                is_retry = true;
                 poll(transport, stats)?;
                 now = send_time(stats)?;
             }

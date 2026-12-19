@@ -83,7 +83,10 @@ fn given_an_empty_schedule_when_running_then_no_events_are_offered_or_polled() {
         .workload();
     let mut io = Script::default();
 
-    let stats = run(workload, clock([0, 0]), &mut io).unwrap();
+    let stats = run(workload, clock([0, 0]), &mut io, |_| {
+        panic!("unexpected offer")
+    })
+    .unwrap();
 
     assert_eq!(stats, RunStats::default());
     assert!(io.attempts.is_empty());
@@ -100,7 +103,7 @@ fn given_a_late_wakeup_when_catching_up_then_original_burst_times_are_preserved(
     let mut io = Script::default();
     let now = clock([1000, 1000, 1750, 2400, 2950, 2950, 2950, 2950].map(|ms| ms * 1_000_000));
 
-    let stats = run(workload, now, &mut io).unwrap();
+    let stats = run(workload, now, &mut io, |_| {}).unwrap();
 
     assert_eq!((stats.accepted, stats.completed), (18, 18));
     let bursts: Vec<_> = io
@@ -138,7 +141,7 @@ fn given_partial_sends_when_retrying_then_only_the_unsent_suffix_is_offered_afte
         ..Script::default()
     };
 
-    let stats = run(workload, clock([0, 1, 2, 3, 4, 5]), &mut io).unwrap();
+    let stats = run(workload, clock([0, 1, 2, 3, 4, 5]), &mut io, |_| {}).unwrap();
 
     assert_eq!(stats.partial_offers, 2);
     assert_eq!((stats.accepted, stats.completed), (30, 30));
@@ -160,6 +163,44 @@ fn given_partial_sends_when_retrying_then_only_the_unsent_suffix_is_offered_afte
 }
 
 #[test]
+fn given_equal_timestamps_when_retrying_then_only_new_bursts_are_first_attempts() {
+    let trace = [TraceEntry {
+        scheduled_ns: 5,
+        message: message(),
+    }; 3];
+    let limit = NonZeroU32::new(2).unwrap();
+    let workload = Replay::new(&trace, SECOND, limit).unwrap().workload();
+    let mut io = Script {
+        accept: vec![Ok(0), Ok(1), Ok(1), Ok(1)].into_iter(),
+        ..Script::default()
+    };
+    let now = clock([0, 5, 5, 5, 5, 5, 5]);
+    let mut observations = Vec::new();
+
+    run(workload, now, &mut io, |observation| {
+        let events = observation.offer.events;
+        observations.push((
+            events[0].id,
+            events.len(),
+            observation.accepted,
+            observation.is_retry,
+        ));
+    })
+    .unwrap();
+
+    // First event ID, offered count, accepted count, retry.
+    assert_eq!(
+        observations,
+        [
+            (0, 2, 0, false),
+            (0, 2, 1, true),
+            (1, 1, 1, true),
+            (2, 1, 1, false),
+        ]
+    );
+}
+
+#[test]
 fn given_a_partial_send_when_the_retry_fails_then_all_accepted_events_are_counted() {
     let burst = NonZeroU32::new(30).unwrap();
     let pattern = [message()];
@@ -174,9 +215,15 @@ fn given_a_partial_send_when_the_retry_fails_then_all_accepted_events_are_counte
         accept: vec![Ok(15), Err(failure)].into_iter(),
         ..Script::default()
     };
+    let mut counts = Vec::new();
+    let now = clock([0, 1, SECOND + 50]);
 
-    let error = run(workload, clock([0, 1, SECOND + 50]), &mut io).unwrap_err();
+    let error = run(workload, now, &mut io, |observation| {
+        counts.push(observation.accepted);
+    })
+    .unwrap_err();
 
+    assert_eq!(counts, [15, 10]);
     assert_eq!(
         error.cause,
         RunFailure::Offer(OfferFailure {
@@ -204,7 +251,7 @@ fn given_a_failed_poll_when_draining_then_the_last_completion_count_is_preserved
         ..Script::default()
     };
 
-    let error = run(workload, clock([0, 1, 2, 3, 4]), &mut io).unwrap_err();
+    let error = run(workload, clock([0, 1, 2, 3, 4]), &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::Poll(Disconnected));
     assert_eq!((error.stats.accepted, error.stats.completed), (2, 1));
@@ -233,8 +280,16 @@ fn given_a_blocked_offer_when_the_reply_arrives_then_the_three_clock_boundaries_
         ..Script::default()
     };
 
-    let stats = run(workload, || ticks.next().unwrap(), &mut io).unwrap();
+    let mut offer_times = Vec::new();
+    let now = || ticks.next().unwrap();
 
+    let stats = run(workload, now, &mut io, |observation| {
+        let offer = observation.offer;
+        offer_times.push((offer.first_attempt_ns, offer.attempt_ns));
+    })
+    .unwrap();
+
+    assert_eq!(offer_times, [(5_000, 5_000), (5_000, 25_000)]);
     let reply_ns = observed_ns.get().unwrap();
     assert_eq!(reply_ns, 40_000);
     assert_eq!(stats.partial_offers, 1);
@@ -257,7 +312,7 @@ fn given_a_wakeup_during_grace_when_sending_then_replies_are_polled_before_the_l
         let mut io = Script::default();
         let now = clock([0, 0, late, late, late, late + SECOND]);
 
-        let stats = run(workload, now, &mut io).unwrap();
+        let stats = run(workload, now, &mut io, |_| {}).unwrap();
 
         assert_eq!((stats.accepted, stats.completed), (2, 2));
         assert_eq!(stats.overrun_ns, late - SECOND);
@@ -278,7 +333,7 @@ fn given_an_offer_started_before_grace_expires_when_it_finishes_late_then_it_cou
     // Poll during grace, start the offer 1 ns before expiry and finish 1 ns after.
     let now = clock([0, deadline - 1, deadline - 1, deadline + 1, deadline + 1]);
 
-    let stats = run(workload, now, &mut io).unwrap();
+    let stats = run(workload, now, &mut io, |_| {}).unwrap();
 
     assert_eq!(io.attempts[0].attempt_ns, deadline - 1);
     assert_eq!(stats.overrun_ns, deadline + 1 - SECOND);
@@ -297,7 +352,7 @@ fn given_a_blocked_offer_when_grace_expires_then_the_runner_stops_retrying() {
     };
     let deadline = 1_100_000_000;
 
-    let error = run(workload, clock([0, 0, deadline, deadline]), &mut io).unwrap_err();
+    let error = run(workload, clock([0, 0, deadline, deadline]), &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::SendDeadline);
     assert_eq!(error.stats.partial_offers, 1);
@@ -320,7 +375,7 @@ fn given_expired_grace_when_the_target_is_missed_then_the_short_run_fails_after_
     let now =
         clock([500, 500, 501, 778, 6751, 9200, 9201, 12000, 12001, 12001].map(|ms| ms * 1_000_000));
 
-    let error = run(workload, now, &mut io).unwrap_err();
+    let error = run(workload, now, &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::SendDeadline);
     assert_eq!((error.stats.accepted, error.stats.completed), (120, 120));
@@ -355,7 +410,7 @@ fn given_a_missed_send_deadline_when_polling_fails_then_the_transport_error_take
     let deadline = 1_100_000_000;
     let now = clock([0, 0, deadline, deadline, deadline]);
 
-    let error = run(workload, now, &mut io).unwrap_err();
+    let error = run(workload, now, &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::Poll(Disconnected));
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 0));
@@ -382,7 +437,7 @@ fn given_a_missed_send_deadline_when_drain_times_out_then_the_send_deadline_take
         drain_deadline,
     ]);
 
-    let error = run(workload, now, &mut io).unwrap_err();
+    let error = run(workload, now, &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::SendDeadline);
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 0));
@@ -401,7 +456,7 @@ fn given_excess_completions_when_waiting_then_the_next_offer_is_never_sent() {
     };
     let now = clock([0, 0, 1, SECOND / 2, SECOND / 2]);
 
-    let error = run(workload, now, &mut io).unwrap_err();
+    let error = run(workload, now, &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::InvalidCompletion { reported: 2 });
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 0));
@@ -422,7 +477,7 @@ fn given_a_completed_event_when_the_count_decreases_then_the_last_valid_count_is
         ..Script::default()
     };
 
-    let error = run(workload, clock([0, 1, 2, 3, 4, 5]), &mut io).unwrap_err();
+    let error = run(workload, clock([0, 1, 2, 3, 4, 5]), &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::InvalidCompletion { reported: 0 });
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 1));
@@ -440,7 +495,7 @@ fn given_excess_completions_when_draining_then_the_run_fails() {
         ..Script::default()
     };
 
-    let error = run(workload, clock([0, 1, 2, 3]), &mut io).unwrap_err();
+    let error = run(workload, clock([0, 1, 2, 3]), &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::InvalidCompletion { reported: 2 });
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 0));
@@ -463,7 +518,13 @@ fn given_a_poll_started_before_drain_expires_when_it_finishes_late_then_the_repl
         ..Script::default()
     };
 
-    let stats = run(workload, || ticks.next().unwrap_or(now.get()), &mut io).unwrap();
+    let stats = run(
+        workload,
+        || ticks.next().unwrap_or(now.get()),
+        &mut io,
+        |_| {},
+    )
+    .unwrap();
 
     assert_eq!(io.polls, 1);
     assert_eq!(stats.completed, 1);
@@ -481,7 +542,7 @@ fn given_a_missing_reply_when_three_seconds_elapse_then_the_drain_fails() {
     };
     let now = clock([0, 0, 0, 3 * SECOND - 1, 3 * SECOND]);
 
-    let error = run(workload, now, &mut io).unwrap_err();
+    let error = run(workload, now, &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::CompletionMismatch);
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 0));
@@ -499,7 +560,7 @@ fn given_tied_trace_times_when_replaying_then_offers_are_bounded_and_never_early
     let mut io = Script::default();
     let now = clock([0, 0, 5, 5, 6, 10, 11, 12]);
 
-    run(workload, now, &mut io).unwrap();
+    run(workload, now, &mut io, |_| {}).unwrap();
 
     let offers: Vec<_> = io
         .attempts
@@ -520,9 +581,14 @@ fn given_a_partial_offer_when_the_retry_overreports_then_only_valid_progress_is_
         accept: vec![Ok(1), Ok(2)].into_iter(),
         ..Script::default()
     };
+    let mut counts = Vec::new();
 
-    let error = run(workload, clock([0, 1, 2]), &mut io).unwrap_err();
+    let error = run(workload, clock([0, 1, 2]), &mut io, |observation| {
+        counts.push(observation.accepted);
+    })
+    .unwrap_err();
 
+    assert_eq!(counts, [1]);
     assert_eq!(
         error.cause,
         RunFailure::InvalidAcceptance {
@@ -549,7 +615,7 @@ fn given_a_clock_regression_when_waiting_then_earlier_progress_is_preserved() {
         .workload();
     let mut io = Script::default();
 
-    let error = run(workload, clock([0, 1, 5, 4]), &mut io).unwrap_err();
+    let error = run(workload, clock([0, 1, 5, 4]), &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::ClockWentBackwards);
     assert_eq!((error.stats.accepted, error.stats.completed), (1, 1));
@@ -563,7 +629,7 @@ fn given_a_clock_regression_when_starting_then_all_counters_are_zero() {
         .workload();
     let mut io = Script::default();
 
-    let error = run(workload, clock([1, 0]), &mut io).unwrap_err();
+    let error = run(workload, clock([1, 0]), &mut io, |_| {}).unwrap_err();
 
     assert_eq!(error.cause, RunFailure::ClockWentBackwards);
     assert_eq!(error.stats, RunStats::default());
