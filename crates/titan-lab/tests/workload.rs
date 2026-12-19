@@ -158,9 +158,9 @@ fn given_less_than_one_event_interval_when_scheduling_then_no_events_are_emitted
     let pattern = [message(7, 32)];
     let rate = EventRate::try_from(1).unwrap();
 
-    let mut events = schedule(&pattern, 999_999_999, rate, NonZeroU32::MIN).unwrap();
+    let workload = schedule(&pattern, 999_999_999, rate, NonZeroU32::MIN).unwrap();
 
-    assert_eq!(events.next(), None);
+    assert_eq!(workload.into_iter().next(), None);
 }
 
 #[test]
@@ -171,6 +171,7 @@ fn given_a_fractional_interval_when_scheduling_then_bursts_use_the_same_truncate
 
     let times: Vec<_> = schedule(&pattern, 2_000_000_000, rate, burst)
         .unwrap()
+        .into_iter()
         .map(|event| event.scheduled_ns)
         .collect();
 
@@ -190,6 +191,7 @@ fn given_a_mixed_pattern_when_scheduling_then_ids_span_routes_and_fractional_eve
 
     let events: Vec<_> = schedule(&pattern, 35_000_000, rate, NonZeroU32::MIN)
         .unwrap()
+        .into_iter()
         .map(|event| (event.id, event.scheduled_ns, event.message))
         .collect();
 
@@ -211,6 +213,7 @@ fn given_a_repeating_pattern_when_a_new_burst_starts_then_the_pattern_continues(
 
     let events: Vec<_> = schedule(&pattern, 50_000_000, rate, burst)
         .unwrap()
+        .into_iter()
         .map(|event| (event.id, event.scheduled_ns, event.message))
         .collect();
 
@@ -231,7 +234,9 @@ fn given_maximum_inputs_when_scheduling_then_the_first_burst_is_available_withou
     let pattern = [message(7, 8)];
     let rate = EventRate::try_from(1_000_000_000).unwrap();
 
-    let mut events = schedule(&pattern, u64::MAX, rate, NonZeroU32::MAX).unwrap();
+    let mut events = schedule(&pattern, u64::MAX, rate, NonZeroU32::MAX)
+        .unwrap()
+        .into_iter();
 
     assert_eq!(events.next().unwrap().scheduled_ns, 0);
     assert_eq!(events.next().unwrap().scheduled_ns, 0);
@@ -254,7 +259,10 @@ fn given_tied_timestamps_when_replaying_then_file_order_and_lengths_are_preserve
         },
     ];
 
-    let events: Vec<_> = replay(&trace).unwrap().collect();
+    let events: Vec<_> = replay(&trace, 6, NonZeroU32::MIN)
+        .unwrap()
+        .into_iter()
+        .collect();
 
     assert_eq!(events.len(), trace.len());
     for (index, event) in events.iter().enumerate() {
@@ -266,18 +274,33 @@ fn given_tied_timestamps_when_replaying_then_file_order_and_lengths_are_preserve
 
 #[test]
 fn given_decreasing_times_when_replaying_then_the_first_invalid_index_is_reported() {
-    let trace = [
-        TraceEntry {
-            scheduled_ns: 5,
-            message: message(7, 20),
-        },
-        TraceEntry {
-            scheduled_ns: 4,
-            message: message(7, 20),
-        },
-    ];
+    let trace = [0, 5, 5, 4, 3].map(|scheduled_ns| TraceEntry {
+        scheduled_ns,
+        message: message(7, 20),
+    });
 
-    let result = replay(&trace);
+    let result = replay(&trace, 6, NonZeroU32::MIN);
 
-    assert!(matches!(result, Err(WorkloadError::TimeWentBackwards(1))));
+    assert!(matches!(result, Err(WorkloadError::TimeWentBackwards(3))));
+}
+
+#[test]
+fn given_an_event_at_or_after_the_end_when_replaying_then_the_trace_is_rejected() {
+    for (times, index) in [([10, 11], 0), ([9, 10], 1), ([9, 11], 1)] {
+        let trace = times.map(|scheduled_ns| TraceEntry {
+            scheduled_ns,
+            message: message(7, 20),
+        });
+
+        let result = replay(&trace, 10, NonZeroU32::MIN);
+
+        assert_eq!(
+            result.err(),
+            Some(WorkloadError::OutsideDuration {
+                index,
+                scheduled_ns: times[index],
+                duration_ns: 10,
+            })
+        );
+    }
 }

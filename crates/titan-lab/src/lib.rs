@@ -1,6 +1,8 @@
 //! Deterministic benchmark inputs shared by Titan and the reference transports.
 //! Times are relative to the start of a run. Generating events never reads a clock.
 
+pub mod runner;
+
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -75,6 +77,26 @@ pub struct ScheduledEvent {
     pub message: MessageSpec,
 }
 
+/// A lazy event stream with its nominal duration and maximum offer size.
+///
+/// Pass the workload to [`runner::run`] or inspect its events with
+/// [`into_iter`](IntoIterator::into_iter). Iteration consumes the workload,
+/// so a partially read schedule cannot be run.
+pub struct Workload<I> {
+    events: I,
+    duration_ns: u64,
+    max_burst: NonZeroU32,
+}
+
+impl<I: Iterator<Item = ScheduledEvent>> IntoIterator for Workload<I> {
+    type Item = ScheduledEvent;
+    type IntoIter = I;
+
+    fn into_iter(self) -> I {
+        self.events
+    }
+}
+
 /// Choose once per run so both transports do the same application work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayloadMode {
@@ -133,7 +155,7 @@ pub fn schedule(
     duration_ns: u64,
     rate: EventRate,
     burst_size: NonZeroU32,
-) -> Result<impl Iterator<Item = ScheduledEvent>, WorkloadError> {
+) -> Result<Workload<impl Iterator<Item = ScheduledEvent>>, WorkloadError> {
     if pattern.is_empty() {
         return Err(WorkloadError::EmptyPattern);
     }
@@ -147,7 +169,8 @@ pub fn schedule(
     // Advance time once per burst to avoid dividing every event ID by the burst size.
     let mut remaining = burst;
     let mut scheduled_ns = 0;
-    Ok((0..count as u64)
+    let ids = 0..count as u64;
+    let events = ids
         .zip(pattern.iter().copied().cycle())
         .map(move |(id, message)| {
             if remaining == 0 {
@@ -161,25 +184,49 @@ pub fn schedule(
                 scheduled_ns,
                 message,
             }
-        }))
+        });
+    Ok(Workload {
+        events,
+        duration_ns,
+        max_burst: burst_size,
+    })
 }
 
-/// Replay entries in file order. Timestamps may repeat but must never decrease.
-pub fn replay(trace: &[TraceEntry]) -> Result<impl Iterator<Item = ScheduledEvent>, WorkloadError> {
-    if let Some(index) = trace
-        .windows(2)
-        .position(|pair| pair[1].scheduled_ns < pair[0].scheduled_ns)
-    {
-        return Err(WorkloadError::TimeWentBackwards(index + 1));
+/// Replay entries in file order. Timestamps must be nondecreasing and fall
+/// within `0..duration_ns`. Tied events share a timestamp even when split
+/// across multiple offers of at most `max_burst` events each.
+pub fn replay(
+    trace: &[TraceEntry],
+    duration_ns: u64,
+    max_burst: NonZeroU32,
+) -> Result<Workload<impl Iterator<Item = ScheduledEvent>>, WorkloadError> {
+    let mut previous_ns = 0;
+    for (index, entry) in trace.iter().enumerate() {
+        if entry.scheduled_ns < previous_ns {
+            return Err(WorkloadError::TimeWentBackwards(index));
+        }
+        if entry.scheduled_ns >= duration_ns {
+            return Err(WorkloadError::OutsideDuration {
+                index,
+                scheduled_ns: entry.scheduled_ns,
+                duration_ns,
+            });
+        }
+        previous_ns = entry.scheduled_ns;
     }
-    Ok(trace
+    let events = trace
         .iter()
         .enumerate()
         .map(|(index, entry)| ScheduledEvent {
             id: index as EventId,
             scheduled_ns: entry.scheduled_ns,
             message: entry.message,
-        }))
+        });
+    Ok(Workload {
+        events,
+        duration_ns,
+        max_burst,
+    })
 }
 
 /// Invalid benchmark inputs or insufficient payload storage.
@@ -193,6 +240,12 @@ pub enum WorkloadError {
     EmptyPattern,
     #[error("trace time decreased at zero-based index {0}")]
     TimeWentBackwards(usize),
+    #[error("trace entry {index} at {scheduled_ns} ns falls outside 0..{duration_ns} ns")]
+    OutsideDuration {
+        index: usize,
+        scheduled_ns: u64,
+        duration_ns: u64,
+    },
     #[error("buffer is too small for the planned payload")]
     BufferTooSmall,
 }
