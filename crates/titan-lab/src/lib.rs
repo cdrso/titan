@@ -2,6 +2,7 @@
 //! Times are relative to the start of a run. Generating events never reads a clock.
 
 pub mod runner;
+pub mod verifier;
 
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
@@ -123,16 +124,20 @@ impl PayloadMode {
         match self {
             Self::IdOnly => {}
             Self::Seeded { seed } => {
-                // Restart for each event so retries and readers can regenerate the body.
-                let mut state = seed ^ event.id;
-                for chunk in body.chunks_mut(size_of::<u64>()) {
-                    let bytes = splitmix64(&mut state).to_le_bytes();
+                let chunks = body.chunks_mut(size_of::<u64>());
+                for (chunk, bytes) in chunks.zip(seeded_words(seed, event.id)) {
                     chunk.copy_from_slice(&bytes[..chunk.len()]);
                 }
             }
         }
         Ok(payload)
     }
+}
+
+// Restart for each event so retries and readers can regenerate the body.
+fn seeded_words(seed: u64, id: EventId) -> impl Iterator<Item = [u8; 8]> {
+    let mut state = seed ^ id;
+    std::iter::repeat_with(move || splitmix64(&mut state).to_le_bytes())
 }
 
 // SplitMix64's fixed constants and arithmetic modulo 2^64 make payloads
