@@ -8,8 +8,64 @@ use titan_lab::timing::{DelayDistribution, OfferTimings};
 use titan_lab::verifier::VerificationError;
 use titan_lab::{
     PayloadMode, Replay, RunSpec, TraceEntry, evaluation_evidence, execution_evidence,
-    histogram_evidence,
+    histogram_evidence, run_evidence,
 };
+
+#[test]
+fn given_a_successful_replay_when_serializing_then_the_results_include_the_spec_and_outcome() {
+    let topology = topology();
+    let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
+    let spec = RunSpec::new(&topology, replay, PayloadMode::Seeded { seed: 42 }).unwrap();
+    let execution: Result<_, RunError<io::Error>> = Ok(RunStats::default());
+    let timings = OfferTimings::default();
+    let reports = [203, 201, 202].map(|reader| spec.verifier(id(reader)).unwrap().finish());
+
+    let evidence =
+        serde_json::to_value(run_evidence(&spec, &execution, &timings, &reports)).unwrap();
+
+    assert_eq!(
+        evidence,
+        json!({
+            "format_version": 1,
+            "spec": spec,
+            "execution": execution_evidence(&spec, &execution, &timings),
+            "reader_reports": reports,
+            "evaluation": { "failure": null }
+        })
+    );
+}
+
+#[test]
+fn given_a_failed_run_when_serializing_then_partial_progress_and_duplicate_reports_remain() {
+    let topology = topology();
+    let pattern = [message(7, 8)];
+    let spec = RunSpec::new(&topology, schedule(&pattern, 2), PayloadMode::IdOnly).unwrap();
+    let execution = Err(RunError {
+        cause: RunFailure::Poll(io::Error::other("disconnected")),
+        stats: RunStats {
+            accepted: 1,
+            ..RunStats::default()
+        },
+    });
+    let timings = OfferTimings::default();
+    let reports = [202, 201, 202].map(|reader| spec.verifier(id(reader)).unwrap().finish());
+
+    let evidence =
+        serde_json::to_value(run_evidence(&spec, &execution, &timings, &reports)).unwrap();
+
+    assert_eq!(evidence["execution"]["planned_events"], 2);
+    assert_eq!(evidence["execution"]["accepted"], 1);
+    assert_eq!(evidence["reader_reports"], json!(reports));
+    assert_eq!(
+        evidence["evaluation"],
+        json!({
+            "failure": {
+                "kind": "execution",
+                "details": { "kind": "poll", "details": "disconnected" }
+            }
+        })
+    );
+}
 
 #[test]
 fn given_a_successful_execution_when_serializing_then_retries_and_progress_are_preserved() {

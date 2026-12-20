@@ -6,6 +6,38 @@ use crate::{RunSpec, evaluate_run};
 use serde::{Serialize, Serializer};
 use std::fmt::Display;
 
+const RESULTS_FORMAT_VERSION: u32 = 1;
+
+/// Assemble `results.json` from the inputs and observations of one run.
+///
+/// The topology in `spec` identifies all required readers. Preserve submitted
+/// reports in their original order, including duplicates. The evaluation uses
+/// the same evidence even when execution failed. Serialize each timing
+/// distribution separately with [`histogram_evidence`].
+pub fn run_evidence<E: Display>(
+    spec: &RunSpec<'_, impl WorkloadSource + Serialize>,
+    execution: &Result<RunStats, RunError<E>>,
+    timings: &OfferTimings,
+    reports: &[ReaderReport],
+) -> impl Serialize {
+    #[derive(Serialize)]
+    struct Results<'a, Spec, Execution, Evaluation> {
+        format_version: u32,
+        spec: Spec,
+        execution: Execution,
+        reader_reports: &'a [ReaderReport],
+        evaluation: Evaluation,
+    }
+
+    Results {
+        format_version: RESULTS_FORMAT_VERSION,
+        spec,
+        execution: execution_evidence(spec, execution, timings),
+        reader_reports: reports,
+        evaluation: evaluation_evidence(spec, execution, timings, reports),
+    }
+}
+
 /// Collect the planned count, progress and optional failure for serialization.
 ///
 /// Supply the specification, execution result and timings from the same run.
