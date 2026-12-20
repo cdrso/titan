@@ -6,7 +6,9 @@ use std::{io, num::NonZeroU32};
 use titan_lab::runner::{OfferFailure, RunError, RunFailure, RunStats};
 use titan_lab::timing::OfferTimings;
 use titan_lab::verifier::VerificationError;
-use titan_lab::{PayloadMode, Replay, RunSpec, TraceEntry, execution_evidence};
+use titan_lab::{
+    PayloadMode, Replay, RunSpec, TraceEntry, evaluation_evidence, execution_evidence,
+};
 
 #[test]
 fn given_a_successful_execution_when_serializing_then_retries_and_progress_are_preserved() {
@@ -197,4 +199,69 @@ fn given_verification_errors_when_serializing_then_each_kind_retains_its_details
 
         assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn given_matching_counts_when_serializing_evaluation_then_execution_failure_still_matters() {
+    let topology = topology();
+    let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
+    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let reports = [201, 202, 203].map(|reader| spec.verifier(id(reader)).unwrap().finish());
+    let timings = OfferTimings::default();
+    let evaluate = |execution: Result<RunStats, RunError<io::Error>>| {
+        serde_json::to_value(evaluation_evidence(&spec, &execution, &timings, &reports)).unwrap()
+    };
+
+    let success = evaluate(Ok(RunStats::default()));
+    let failed = evaluate(Err(RunError {
+        cause: RunFailure::ClockWentBackwards,
+        stats: RunStats::default(),
+    }));
+
+    assert_eq!(success, json!({ "failure": null }));
+    assert_eq!(
+        failed,
+        json!({
+            "failure": {
+                "kind": "execution",
+                "details": { "kind": "clock_went_backwards" }
+            }
+        })
+    );
+}
+
+#[test]
+fn given_a_failed_reader_when_serializing_evaluation_then_missing_reports_take_precedence() {
+    let topology = topology();
+    let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
+    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let execution: Result<_, RunError<io::Error>> = Ok(RunStats::default());
+    let timings = OfferTimings::default();
+    let mut reader = spec.verifier(id(201)).unwrap();
+    reader.verify(id(7), &0_u64.to_le_bytes()).unwrap_err();
+    let reports = [
+        reader.finish(),
+        spec.verifier(id(202)).unwrap().finish(),
+        spec.verifier(id(203)).unwrap().finish(),
+    ];
+
+    let missing = evaluation_evidence(&spec, &execution, &timings, &reports[..2]);
+    let complete = evaluation_evidence(&spec, &execution, &timings, &reports);
+
+    assert_eq!(
+        serde_json::to_value(missing).unwrap(),
+        json!({ "failure": { "kind": "missing_report", "details": 203 } })
+    );
+    assert_eq!(
+        serde_json::to_value(complete).unwrap(),
+        json!({
+            "failure": {
+                "kind": "reader_failed",
+                "details": {
+                    "reader": 201,
+                    "error": { "kind": "unexpected_delivery" }
+                }
+            }
+        })
+    );
 }

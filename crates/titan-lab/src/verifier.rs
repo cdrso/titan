@@ -1,7 +1,7 @@
 //! Check one reader's deliveries against an independently generated workload.
 
 use crate::{EventId, PayloadMode, ScheduledEvent, Workload, seeded_words};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use titan_node::{ClientId, RouteId, Topology};
 
 /// Verifies deliveries in order for one required reader.
@@ -86,15 +86,8 @@ impl<I: Iterator<Item = ScheduledEvent>> ReaderVerifier<I> {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ReaderReport {
     reader_id: ClientId,
-    #[serde(rename = "failure", serialize_with = "serialize_outcome")]
+    #[serde(rename = "failure", serialize_with = "crate::serialize_outcome")]
     outcome: Result<(), VerificationError>,
-}
-
-fn serialize_outcome<S: Serializer>(
-    outcome: &Result<(), VerificationError>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    outcome.as_ref().err().serialize(serializer)
 }
 
 impl ReaderReport {

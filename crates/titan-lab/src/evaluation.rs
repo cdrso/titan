@@ -3,6 +3,7 @@ use crate::run_spec::WorkloadSource;
 use crate::runner::{RunError, RunFailure, RunStats};
 use crate::timing::OfferTimings;
 use crate::verifier::{ReaderReport, VerificationError};
+use serde::Serialize;
 use titan_node::ClientId;
 
 /// Check execution, publication counts, timing coverage, retries and reader reports in order.
@@ -102,7 +103,8 @@ fn verify_reader_reports(
 }
 
 /// The first failure found while evaluating a run.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error, Serialize)]
+#[serde(tag = "kind", content = "details", rename_all = "snake_case")]
 pub enum EvaluationError<F> {
     /// The original failure borrowed from the execution result.
     #[error("execution failed: {0}")]
@@ -132,12 +134,15 @@ pub enum EvaluationError<F> {
         partial_offers: u64,
         retried_events: u64,
     },
+    /// Participation failures already carry their own failure kind.
     #[error(transparent)]
+    #[serde(untagged)]
     Participation(#[from] ParticipationError),
 }
 
 /// Why the collected reader reports fail the run's participation requirements.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error, Serialize)]
+#[serde(tag = "kind", content = "details", rename_all = "snake_case")]
 pub enum ParticipationError {
     #[error("received a report from unexpected reader {0}")]
     UnexpectedReader(ClientId),

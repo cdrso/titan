@@ -8,15 +8,22 @@ pub mod runner;
 pub mod timing;
 pub mod verifier;
 
-pub use artifacts::execution_evidence;
+pub use artifacts::{evaluation_evidence, execution_evidence};
 pub use evaluation::{EvaluationError, ParticipationError, evaluate_run};
 pub use run_spec::RunSpec;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
+
+fn serialize_outcome<E: Serialize, S: Serializer>(
+    outcome: &Result<(), E>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    outcome.as_ref().err().serialize(serializer)
+}
 
 /// Zero-based position in the run across all routes. A retry keeps the same ID.
 /// Each transport assigns its own sequence numbers independently.
