@@ -1,3 +1,5 @@
+mod calibration;
+
 use clap::Parser;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -8,9 +10,18 @@ use titan_node::{Deployment, DeploymentError, Direction, NodeId, Topology};
 // we want to keep this bounded, this is an arbitrary v0 value
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
-/// Inspect Titan transport configurations.
+/// Inspect Titan configurations and measure the benchmark harness.
 #[derive(Parser)]
 enum Cli {
+    /// Measure local benchmark costs and scheduling lag without a transport.
+    ///
+    /// Use a release build. A single thread publishes and verifies each event.
+    /// Both runs must meet the lag budget. Sending may overrun the nominal
+    /// duration by at most 0.1%. A failed check or an injected stall makes
+    /// the experiment ineligible (exit 2). Missing user-space counters leave
+    /// the timing verdict intact. Read calibration.json in the output directory
+    /// once the experiment completes.
+    Calibrate(calibration::Options),
     /// Validate the topology and report one node's deployment without opening sockets.
     Validate {
         /// Path to the shared TOML manifest (up to 64 KiB).
@@ -79,8 +90,7 @@ fn write_report(mut out: impl Write, deployment: &Deployment) -> io::Result<()> 
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let Cli::Validate { manifest, node } = Cli::parse();
+fn validate_command(manifest: PathBuf, node: NodeId) -> ExitCode {
     let deployment = match validate(&manifest, node) {
         Ok(deployment) => deployment,
         Err(error) => {
@@ -93,6 +103,20 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    match Cli::parse() {
+        Cli::Validate { manifest, node } => validate_command(manifest, node),
+        Cli::Calibrate(options) => match calibration::run(options) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(2),
+            Err(error) => {
+                eprintln!("calibration failed: {error}");
+                ExitCode::FAILURE
+            }
+        },
+    }
 }
 
 #[cfg(test)]

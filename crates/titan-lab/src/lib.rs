@@ -61,6 +61,13 @@ impl PayloadLen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct EventRate(NonZeroU32);
 
+impl EventRate {
+    /// Target publications per second across all routes.
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
 impl TryFrom<u32> for EventRate {
     type Error = WorkloadError;
 
@@ -201,7 +208,7 @@ impl<'a> Schedule<'a> {
 
     fn event_count(&self) -> u64 {
         // The rate cap guarantees count <= duration_ns. Widen before multiplying.
-        let count = u128::from(self.duration_ns) * u128::from(self.rate.0.get());
+        let count = u128::from(self.duration_ns) * u128::from(self.rate.get());
         (count / u128::from(NANOS_PER_SECOND)) as u64
     }
 
@@ -211,7 +218,7 @@ impl<'a> Schedule<'a> {
     /// down to whole nanoseconds. The first burst is due at zero. All events in
     /// a burst share its scheduled time.
     pub fn workload(&self) -> Workload<impl Iterator<Item = ScheduledEvent> + use<'a>> {
-        let rate = u64::from(self.rate.0.get());
+        let rate = u64::from(self.rate.get());
         let burst = u64::from(self.burst_size.get());
         let interval_ns = NANOS_PER_SECOND * burst / rate;
 

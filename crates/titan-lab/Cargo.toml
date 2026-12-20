@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 clap.workspace = true
 hdrhistogram.workspace = true
+perf-event.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
