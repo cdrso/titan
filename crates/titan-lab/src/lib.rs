@@ -9,6 +9,7 @@ pub mod verifier;
 
 pub use evaluation::{EvaluationError, ParticipationError, evaluate_run};
 pub use run_spec::RunSpec;
+use serde::Serialize;
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -20,7 +21,7 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 pub type EventId = u64;
 
 /// Message size in bytes, including the application ID in the first eight bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PayloadLen(NonZeroU16);
 
 impl TryFrom<usize> for PayloadLen {
@@ -46,7 +47,7 @@ impl PayloadLen {
 
 /// Target rate across all routes, from 1 to 1,000,000,000 events per second.
 /// The upper bound keeps consecutive single-event offers at least 1 ns apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct EventRate(NonZeroU32);
 
 impl TryFrom<u32> for EventRate {
@@ -61,14 +62,14 @@ impl TryFrom<u32> for EventRate {
 }
 
 /// A route and payload size in a repeating pattern or recorded trace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MessageSpec {
     pub route_id: RouteId,
     pub payload_len: PayloadLen,
 }
 
 /// One recorded offer. [`Replay`] uses its position in the trace as its event ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct TraceEntry {
     /// Nanoseconds from the start of the run.
     pub scheduled_ns: u64,
@@ -106,7 +107,8 @@ impl<I: Iterator<Item = ScheduledEvent>> IntoIterator for Workload<I> {
 }
 
 /// Choose once per run so both transports do the same application work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PayloadMode {
     /// Write only the ID. The rest of the initialized buffer is sent unchanged.
     IdOnly,
@@ -158,6 +160,8 @@ fn splitmix64(state: &mut u64) -> u64 {
 
 /// A repeating message pattern offered at a fixed rate, independently of delivery.
 /// A burst size of one gives steady traffic. The final burst can be shorter.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename = "schedule")]
 pub struct Schedule<'a> {
     pattern: &'a [MessageSpec],
     duration_ns: u64,
@@ -229,6 +233,9 @@ impl<'a> Schedule<'a> {
 
 /// A validated trace replayed in file order. Tied events keep their timestamp
 /// even when split across offers of at most `max_burst` events each.
+/// Serialization embeds every trace entry in its original order.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename = "replay")]
 pub struct Replay<'a> {
     trace: &'a [TraceEntry],
     duration_ns: u64,

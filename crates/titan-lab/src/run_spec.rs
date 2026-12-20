@@ -1,14 +1,18 @@
 use crate::verifier::{ReaderVerifier, VerificationError};
 use crate::{MessageSpec, PayloadMode, Replay, Schedule, ScheduledEvent, Workload, WorkloadError};
+use serde::Serialize;
 use titan_node::{ClientId, Topology};
 
 /// A [`Schedule`] or [`Replay`] checked against the topology for one experiment.
 ///
 /// The topology determines which readers must participate. The workload
 /// determines what each reader receives, which may be zero events.
+#[derive(Serialize)]
 pub struct RunSpec<'a, S> {
     topology: &'a Topology,
+    #[serde(rename = "workload")]
     source: S,
+    #[serde(rename = "payload_mode")]
     mode: PayloadMode,
 }
 

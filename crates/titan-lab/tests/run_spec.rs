@@ -1,9 +1,68 @@
 mod common;
 
 use common::{id, message, schedule, topology};
+use serde_json::json;
 use std::num::NonZeroU32;
 use titan_lab::verifier::VerificationError;
 use titan_lab::{PayloadMode, Replay, RunSpec, TraceEntry, WorkloadError};
+
+#[test]
+fn given_a_seeded_schedule_when_serializing_then_the_pattern_and_seed_are_preserved() {
+    let topology = topology();
+    let pattern = [message(7, 32), message(8, 64)];
+    let mode = PayloadMode::Seeded { seed: u64::MAX };
+    let spec = RunSpec::new(&topology, schedule(&pattern, 100_000), mode).unwrap();
+
+    let config = serde_json::to_value(&spec).unwrap();
+
+    assert_eq!(
+        config,
+        json!({
+            "topology": topology,
+            "workload": {
+                "kind": "schedule",
+                "pattern": [
+                    { "route_id": 7, "payload_len": 32 },
+                    { "route_id": 8, "payload_len": 64 }
+                ],
+                "duration_ns": 1_000_000_000,
+                "rate": 100_000,
+                "burst_size": 1
+            },
+            "payload_mode": { "kind": "seeded", "seed": u64::MAX }
+        })
+    );
+}
+
+#[test]
+fn given_tied_replay_events_when_serializing_then_trace_order_and_burst_limit_are_preserved() {
+    let topology = topology();
+    let trace = [message(8, 12), message(7, 17)].map(|message| TraceEntry {
+        scheduled_ns: 5,
+        message,
+    });
+    let replay = Replay::new(&trace, 10, NonZeroU32::new(2).unwrap()).unwrap();
+    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+
+    let config = serde_json::to_value(&spec).unwrap();
+
+    assert_eq!(
+        config,
+        json!({
+            "topology": topology,
+            "workload": {
+                "kind": "replay",
+                "trace": [
+                    { "scheduled_ns": 5, "message": { "route_id": 8, "payload_len": 12 } },
+                    { "scheduled_ns": 5, "message": { "route_id": 7, "payload_len": 17 } }
+                ],
+                "duration_ns": 10,
+                "max_burst": 2
+            },
+            "payload_mode": { "kind": "id_only" }
+        })
+    );
+}
 
 #[test]
 fn given_an_unknown_pattern_route_when_creating_a_run_spec_then_it_fails_even_if_never_emitted() {
