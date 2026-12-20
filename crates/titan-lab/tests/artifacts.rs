@@ -1,10 +1,11 @@
 mod common;
 
-use common::{message, schedule, topology};
+use common::{id, message, schedule, topology};
 use serde_json::json;
 use std::{io, num::NonZeroU32};
 use titan_lab::runner::{OfferFailure, RunError, RunFailure, RunStats};
 use titan_lab::timing::OfferTimings;
+use titan_lab::verifier::VerificationError;
 use titan_lab::{PayloadMode, Replay, RunSpec, TraceEntry, execution_evidence};
 
 #[test]
@@ -119,6 +120,80 @@ fn given_runner_failures_when_serializing_then_each_kind_retains_its_details() {
     ];
     for (failure, expected) in cases {
         let actual = serde_json::to_value(failure).unwrap();
+
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn given_duplicate_reader_reports_when_serializing_then_order_and_both_outcomes_are_preserved() {
+    let topology = topology();
+    let pattern = [message(7, 8)];
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let missing = spec.verifier(id(202)).unwrap().finish();
+    let [first, second] = [201, 202].map(|reader| {
+        let mut verifier = spec.verifier(id(reader)).unwrap();
+        verifier.verify(id(7), &0_u64.to_le_bytes()).unwrap();
+        verifier.finish()
+    });
+    let reports = [missing, first, second];
+
+    let evidence = serde_json::to_value(&reports).unwrap();
+
+    assert_eq!(
+        evidence,
+        json!([
+            { "reader_id": 202, "failure": { "kind": "missing_event", "details": 0 } },
+            { "reader_id": 201, "failure": null },
+            { "reader_id": 202, "failure": null }
+        ])
+    );
+}
+
+#[test]
+fn given_verification_errors_when_serializing_then_each_kind_retains_its_details() {
+    let cases = [
+        (
+            VerificationError::UnknownReader(id(999)),
+            json!({"kind": "unknown_reader", "details": 999}),
+        ),
+        (
+            VerificationError::UnexpectedDelivery,
+            json!({"kind": "unexpected_delivery"}),
+        ),
+        (
+            VerificationError::WrongRoute {
+                expected: id(7),
+                actual: id(8),
+            },
+            json!({"kind": "wrong_route", "details": {"expected": 7, "actual": 8}}),
+        ),
+        (
+            VerificationError::WrongLength {
+                event: 42,
+                expected: 32,
+                actual: 16,
+            },
+            json!({"kind": "wrong_length", "details": {"event": 42, "expected": 32, "actual": 16}}),
+        ),
+        (
+            VerificationError::WrongId {
+                expected: 42,
+                actual: 43,
+            },
+            json!({"kind": "wrong_id", "details": {"expected": 42, "actual": 43}}),
+        ),
+        (
+            VerificationError::CorruptBody(42),
+            json!({"kind": "corrupt_body", "details": 42}),
+        ),
+        (
+            VerificationError::MissingEvent(42),
+            json!({"kind": "missing_event", "details": 42}),
+        ),
+    ];
+    for (error, expected) in cases {
+        let actual = serde_json::to_value(error).unwrap();
 
         assert_eq!(actual, expected);
     }

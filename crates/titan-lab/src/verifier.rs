@@ -1,6 +1,7 @@
 //! Check one reader's deliveries against an independently generated workload.
 
 use crate::{EventId, PayloadMode, ScheduledEvent, Workload, seeded_words};
+use serde::{Serialize, Serializer};
 use titan_node::{ClientId, RouteId, Topology};
 
 /// Verifies deliveries in order for one required reader.
@@ -80,11 +81,20 @@ impl<I: Iterator<Item = ScheduledEvent>> ReaderVerifier<I> {
 }
 
 /// One reader's final verification result, including readers on idle routes.
+/// In JSON, `failure` is null on success and records the first error otherwise.
 #[must_use = "keep the report so the run can account for this reader"]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ReaderReport {
     reader_id: ClientId,
+    #[serde(rename = "failure", serialize_with = "serialize_outcome")]
     outcome: Result<(), VerificationError>,
+}
+
+fn serialize_outcome<S: Serializer>(
+    outcome: &Result<(), VerificationError>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    outcome.as_ref().err().serialize(serializer)
 }
 
 impl ReaderReport {
@@ -145,7 +155,8 @@ fn verify_event(
 }
 
 /// A reader setup error or the first difference from its expected sequence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize)]
+#[serde(tag = "kind", content = "details", rename_all = "snake_case")]
 pub enum VerificationError {
     #[error("client {0} is not a reader in the topology")]
     UnknownReader(ClientId),
