@@ -1,12 +1,14 @@
 //! Deterministic benchmark inputs shared by Titan and the reference transports.
 //! Times are relative to the start of a run. Generating events never reads a clock.
 
+mod evaluation;
 mod run_spec;
 pub mod runner;
 pub mod timing;
 pub mod verifier;
 
-pub use run_spec::{ParticipationError, RunSpec};
+pub use evaluation::{EvaluationError, ParticipationError, evaluate_run};
+pub use run_spec::RunSpec;
 use std::num::{NonZeroU16, NonZeroU32};
 use titan_node::RouteId;
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -182,22 +184,26 @@ impl<'a> Schedule<'a> {
         })
     }
 
+    fn event_count(&self) -> u64 {
+        // The rate cap guarantees count <= duration_ns. Widen before multiplying.
+        let count = u128::from(self.duration_ns) * u128::from(self.rate.0.get());
+        (count / u128::from(NANOS_PER_SECOND)) as u64
+    }
+
     /// Generate an independent sequence starting at event zero.
     ///
     /// Round the event count down to whole events and the interval between bursts
     /// down to whole nanoseconds. The first burst is due at zero. All events in
     /// a burst share its scheduled time.
     pub fn workload(&self) -> Workload<impl Iterator<Item = ScheduledEvent> + use<'a>> {
-        // The rate cap guarantees count <= duration_ns. Widen before multiplying.
         let rate = u64::from(self.rate.0.get());
-        let count = u128::from(self.duration_ns) * u128::from(rate) / u128::from(NANOS_PER_SECOND);
         let burst = u64::from(self.burst_size.get());
         let interval_ns = NANOS_PER_SECOND * burst / rate;
 
         // Advance time once per burst to avoid dividing every event ID by the burst size.
         let mut remaining = burst;
         let mut scheduled_ns = 0;
-        let ids = 0..count as u64;
+        let ids = 0..self.event_count();
         let events = ids
             .zip(self.pattern.iter().copied().cycle())
             .map(move |(id, message)| {
