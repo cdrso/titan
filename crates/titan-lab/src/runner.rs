@@ -1,6 +1,8 @@
 //! Drive an open-loop workload against a transport or a scripted test double.
 
 use crate::{NANOS_PER_SECOND, ScheduledEvent, Workload};
+use serde::{Serialize, Serializer};
+use std::fmt::Display;
 
 // Allow late sends to catch up, then bound the wait for outstanding replies.
 const SEND_GRACE_NS: u64 = NANOS_PER_SECOND / 10;
@@ -31,14 +33,20 @@ pub struct OfferObservation<'a> {
 }
 
 /// A terminal failure can occur after part of an offer has been accepted.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq, Serialize)]
 #[error("offer failed after accepting {accepted} events: {error}")]
+#[serde(bound(serialize = "E: Display"))]
 pub struct OfferFailure<E> {
     /// Number of consecutive events accepted from the start of this offer.
     pub accepted: usize,
     /// The transport's original error.
     #[source]
+    #[serde(serialize_with = "serialize_error")]
     pub error: E,
+}
+
+fn serialize_error<S: Serializer>(error: &impl Display, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(error)
 }
 
 /// Both operations must return promptly so the runner can enforce deadlines.
@@ -58,7 +66,7 @@ pub trait TransportAdapter {
 }
 
 /// Counts for a single run, including any work completed during grace and drain.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RunStats {
     /// Events accepted by the transport.
     pub accepted: u64,
@@ -84,7 +92,16 @@ pub struct RunError<E> {
 }
 
 /// Reasons a run cannot contribute a successful benchmark result.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+///
+/// Serialization preserves the failure kind and details. Transport errors
+/// in failed offers and polls are recorded as their display text.
+#[derive(Debug, thiserror::Error, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "details",
+    rename_all = "snake_case",
+    bound(serialize = "E: Display")
+)]
 pub enum RunFailure<E> {
     #[error("the run clock moved backwards")]
     ClockWentBackwards,
@@ -98,7 +115,11 @@ pub enum RunFailure<E> {
     #[error("{0}")]
     Offer(#[source] OfferFailure<E>),
     #[error("poll failed: {0}")]
-    Poll(#[source] E),
+    Poll(
+        #[source]
+        #[serde(serialize_with = "serialize_error")]
+        E,
+    ),
     #[error("send grace expired with events still pending")]
     SendDeadline,
     #[error("completion count differs from the number accepted")]

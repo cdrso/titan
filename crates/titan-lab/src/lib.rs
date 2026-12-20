@@ -1,12 +1,14 @@
 //! Deterministic benchmark inputs shared by Titan and the reference transports.
 //! Times are relative to the start of a run. Generating events never reads a clock.
 
+mod artifacts;
 mod evaluation;
 mod run_spec;
 pub mod runner;
 pub mod timing;
 pub mod verifier;
 
+pub use artifacts::execution_evidence;
 pub use evaluation::{EvaluationError, ParticipationError, evaluate_run};
 pub use run_spec::RunSpec;
 use serde::Serialize;
