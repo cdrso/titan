@@ -167,6 +167,59 @@ fn given_inconsistent_timings_when_evaluating_then_the_counts_identify_the_misma
 }
 
 #[test]
+fn given_a_late_blocked_offer_when_replaying_then_the_retry_and_next_event_keep_their_schedule() {
+    let topology = topology();
+    let trace = [100, 130].map(|scheduled_ns| TraceEntry {
+        scheduled_ns,
+        message: message(8, 16),
+    });
+    for mode in [PayloadMode::IdOnly, PayloadMode::Seeded { seed: 42 }] {
+        let replay = Replay::new(&trace, 200, NonZeroU32::MIN).unwrap();
+        let spec = RunSpec::new(&topology, replay, mode).unwrap();
+        let mut trades = spec.verifier(id(203)).unwrap();
+        let mut adapter = TestAdapter {
+            blocks_remaining: 1,
+            ..TestAdapter::default()
+        };
+        let mut ticks = [0, 120, 145, 160, 165, 170].into_iter();
+        let mut timings = OfferTimings::default();
+        let mut attempts = Vec::new();
+        let mut buffer = [0; 16];
+
+        let execution = run(
+            spec.workload(),
+            || ticks.next().unwrap(),
+            &mut adapter,
+            |observation| {
+                let offer = observation.offer;
+                let event = offer.events[0];
+                attempts.push((event.id, event.scheduled_ns));
+                if observation.accepted == 1 {
+                    let payload = spec
+                        .payload_mode()
+                        .write_payload(event, &mut buffer)
+                        .unwrap();
+                    trades.verify(event.message.route_id, payload).unwrap();
+                }
+                timings.record(observation);
+            },
+        );
+        let reports = [
+            trades.finish(),
+            spec.verifier(id(201)).unwrap().finish(),
+            spec.verifier(id(202)).unwrap().finish(),
+        ];
+
+        // Event 1 was already due when event 0 succeeded on retry at 145 ns.
+        assert_eq!(attempts, [(0, 100), (0, 100), (1, 130)]);
+        assert_eq!(timings.first_attempt_lag.max_ns(), Some(30));
+        assert_eq!(timings.retry_delay.max_ns(), Some(25));
+        assert_eq!(timings.acceptance_lag.max_ns(), Some(45));
+        assert_eq!(evaluate_run(&spec, &execution, &timings, &reports), Ok(()));
+    }
+}
+
+#[test]
 fn given_one_event_when_evaluating_then_retry_evidence_must_agree() {
     let topology = topology();
     let pattern = [message(8, 8)];
