@@ -3,11 +3,12 @@ mod common;
 use common::{id, message, schedule, topology};
 use serde_json::json;
 use std::{io, num::NonZeroU32};
-use titan_lab::runner::{OfferFailure, RunError, RunFailure, RunStats};
-use titan_lab::timing::OfferTimings;
+use titan_lab::runner::{Offer, OfferFailure, OfferObservation, RunError, RunFailure, RunStats};
+use titan_lab::timing::{DelayDistribution, OfferTimings};
 use titan_lab::verifier::VerificationError;
 use titan_lab::{
     PayloadMode, Replay, RunSpec, TraceEntry, evaluation_evidence, execution_evidence,
+    histogram_evidence,
 };
 
 #[test]
@@ -262,6 +263,54 @@ fn given_a_failed_reader_when_serializing_evaluation_then_missing_reports_take_p
                     "error": { "kind": "unexpected_delivery" }
                 }
             }
+        })
+    );
+}
+
+#[test]
+fn given_no_samples_when_serializing_then_the_histogram_has_no_maximum() {
+    let distribution = DelayDistribution::default();
+
+    let evidence = serde_json::to_value(histogram_evidence(&distribution)).unwrap();
+
+    assert_eq!(
+        evidence,
+        json!({ "unit": "ns", "count": 0, "max_ns": null, "buckets": [] })
+    );
+}
+
+#[test]
+fn given_repeated_delays_when_serializing_then_bucket_counts_and_exact_maximum_are_preserved() {
+    let pattern = [message(7, 8)];
+    let mut timings = OfferTimings::default();
+    for event in schedule(&pattern, 3).workload() {
+        let delay_ns = if event.id == 0 { 0 } else { 100_001 };
+        let attempt_ns = event.scheduled_ns + delay_ns;
+        timings.record(OfferObservation {
+            offer: Offer {
+                events: &[event],
+                first_attempt_ns: attempt_ns,
+                attempt_ns,
+            },
+            accepted: 1,
+            is_retry: false,
+        });
+    }
+    let (last, _) = timings.acceptance_lag.buckets().last().unwrap();
+
+    let evidence = serde_json::to_value(histogram_evidence(&timings.acceptance_lag)).unwrap();
+
+    assert!(100_001 < *last.end());
+    assert_eq!(
+        evidence,
+        json!({
+            "unit": "ns",
+            "count": 3,
+            "max_ns": 100_001,
+            "buckets": [
+                { "low": 0, "high": 0, "count": 1 },
+                { "low": last.start(), "high": last.end(), "count": 2 }
+            ]
         })
     );
 }
