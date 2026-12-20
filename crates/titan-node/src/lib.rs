@@ -62,7 +62,7 @@ mod deployment;
 mod pacing;
 
 pub use deployment::{Deployment, DeploymentError, Direction, ResolvedRoute};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::HashSet,
     fmt,
@@ -101,7 +101,7 @@ pub type SchemaRevision = NonZeroU32;
 /// The port must be nonzero so peers know where to send packets. The first
 /// octet must be in 1–223, which allows loopback and excludes the zero,
 /// multicast and reserved ranges. Construction does not check reachability.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(try_from = "SocketAddrV4")]
 pub struct Endpoint(SocketAddrV4);
 
@@ -136,7 +136,7 @@ impl fmt::Display for Endpoint {
 /// A topic contains 1–63 lowercase ASCII letters, digits, dots, underscores or
 /// hyphens. Dots are literal. For example, `market` does not match `market.data`.
 /// [`Topology::new`] checks that each name identifies a single route.
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Topic(String);
 
@@ -164,7 +164,7 @@ impl Topic {
 
 /// A node's egress limit or a route's send rate, in decimal megabits per second.
 /// Valid rates range from 1 to 100,000 inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "u32")]
 pub struct RateMbps(NonZeroU32);
 
@@ -199,7 +199,7 @@ impl RateMbps {
 ///
 /// The size must be a nonzero power of two so a ring buffer can map sequence
 /// numbers to slots with a [bitmask](Self::mask).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "u16")]
 pub struct WindowSize(NonZeroU16);
 
@@ -235,6 +235,9 @@ impl WindowSize {
 /// and rejects unknown fields. The version describes the manifest layout and
 /// is independent of the wire protocol and [`SchemaRevision`].
 ///
+/// Serialization writes the same manifest format with each route's reader IDs
+/// in sorted order, including for topologies built with [`Topology::new`].
+///
 /// A topology can describe multiple peers and small simulation windows.
 /// Deployment limits and resource availability are separate startup concerns.
 #[derive(Debug, Deserialize)]
@@ -243,6 +246,8 @@ pub struct Topology {
     nodes: Vec<NodeDescriptor>,
     routes: Vec<RouteDescriptor>,
 }
+
+const MANIFEST_FORMAT_VERSION: u32 = 1;
 
 /// Mirrors the manifest so Serde can check its version and pass the descriptors
 /// through [`Topology::new`] before exposing a topology to the caller.
@@ -258,10 +263,28 @@ impl TryFrom<RawTopology> for Topology {
     type Error = TopologyError;
 
     fn try_from(raw: RawTopology) -> Result<Self, Self::Error> {
-        if raw.format_version != 1 {
+        if raw.format_version != MANIFEST_FORMAT_VERSION {
             return Err(TopologyError::UnsupportedFormatVersion(raw.format_version));
         }
         Self::new(raw.node, raw.route)
+    }
+}
+
+impl Serialize for Topology {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct ManifestRef<'a> {
+            format_version: u32,
+            node: &'a [NodeDescriptor],
+            route: &'a [RouteDescriptor],
+        }
+
+        ManifestRef {
+            format_version: MANIFEST_FORMAT_VERSION,
+            node: &self.nodes,
+            route: &self.routes,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -317,7 +340,7 @@ pub enum TopologyError {
 /// One participant in the network, with a UDP endpoint shared by all its routes.
 ///
 /// A node can send on some routes and receive on others.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeDescriptor {
     /// Unique identity used to select this node at startup.
@@ -333,7 +356,7 @@ pub struct NodeDescriptor {
 /// Each reader must process the same messages in order. All readers share the
 /// route's [window](WindowSize), so a slow reader can stall the entire route.
 /// Sending messages in the reverse direction requires a separate route.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteDescriptor {
     /// Numeric identifier carried in packets for this route.

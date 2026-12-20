@@ -1,3 +1,6 @@
+mod common;
+
+use common::{node, prices, trades};
 use titan_node::{NodeDescriptor, Topology};
 
 const MANIFEST: &str = include_str!("../../../lab.toml");
@@ -12,6 +15,34 @@ fn given_the_lab_manifest_when_parsing_then_both_routes_are_loaded() {
     assert_eq!(topology.routes().len(), 2);
     assert_eq!(topology.route("market.prices").unwrap().id.get(), 7);
     assert_eq!(topology.route("market.trades").unwrap().id.get(), 8);
+}
+
+#[test]
+fn given_unsorted_readers_when_exporting_a_topology_then_the_manifest_matches_the_lab_fixture() {
+    let mut prices = prices();
+    prices.readers.reverse();
+    let topology = Topology::new(vec![node(1), node(2)], vec![prices, trades()]).unwrap();
+    let expected: toml::Table = toml::from_str(MANIFEST).unwrap();
+
+    let manifest = toml::Table::try_from(&topology).unwrap();
+
+    assert_eq!(manifest, expected);
+}
+
+#[test]
+fn given_a_valid_topology_when_round_tripping_then_the_manifest_is_preserved() {
+    let empty = Topology::new(vec![], vec![]).unwrap();
+    let populated = Topology::new(vec![node(1), node(2)], vec![prices(), trades()]).unwrap();
+    for topology in [empty, populated] {
+        let manifest = toml::Table::try_from(&topology).unwrap();
+
+        let restored: Topology = manifest.try_into().unwrap();
+
+        assert_eq!(
+            toml::Table::try_from(&restored).unwrap(),
+            toml::Table::try_from(&topology).unwrap()
+        );
+    }
 }
 
 #[test]
