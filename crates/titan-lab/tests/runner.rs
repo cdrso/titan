@@ -1,5 +1,7 @@
 use std::{cell::Cell, num::NonZeroU32};
-use titan_lab::runner::{Offer, OfferFailure, RunFailure, RunStats, TransportAdapter, run};
+use titan_lab::runner::{
+    Offer, OfferFailure, OfferObservation, RunFailure, RunStats, TransportAdapter, run,
+};
 use titan_lab::timing::{DelayDistribution, OfferTimings};
 use titan_lab::{EventRate, MessageSpec, PayloadLen, Replay, Schedule, ScheduledEvent, TraceEntry};
 use titan_node::RouteId;
@@ -212,6 +214,28 @@ fn assert_delays(distribution: &DelayDistribution, expected: &[(u64, u64)]) {
         assert_eq!(count, events);
     }
     assert_eq!(buckets.next(), None);
+}
+
+#[test]
+fn given_the_largest_delay_when_reading_buckets_then_the_last_range_includes_it() {
+    let events = [ScheduledEvent {
+        id: 0,
+        scheduled_ns: 0,
+        message: message(),
+    }];
+    let mut timings = OfferTimings::default();
+
+    timings.record(OfferObservation {
+        offer: Offer {
+            events: &events,
+            first_attempt_ns: u64::MAX,
+            attempt_ns: u64::MAX,
+        },
+        accepted: 1,
+        is_retry: false,
+    });
+
+    assert_delays(&timings.acceptance_lag, &[(u64::MAX, 1)]);
 }
 
 #[test]

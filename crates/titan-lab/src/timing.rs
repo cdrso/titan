@@ -96,8 +96,11 @@ impl DelayDistribution {
     /// and the number of events in each bucket.
     pub fn buckets(&self) -> impl Iterator<Item = (RangeInclusive<u64>, u64)> {
         self.histogram.iter_recorded().map(|bucket| {
-            let high = bucket.value_iterated_to();
-            let low = self.histogram.lowest_equivalent(high);
+            let low = self.histogram.lowest_equivalent(bucket.value_iterated_to());
+            let width = self.histogram.equivalent_range(low);
+            // HDR's exclusive end saturates at u64::MAX in the last bucket.
+            // Subtract before adding so the inclusive end always fits.
+            let high = low + (width - 1);
             (low..=high, bucket.count_at_value())
         })
     }
