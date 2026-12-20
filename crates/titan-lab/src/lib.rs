@@ -8,7 +8,9 @@ pub mod runner;
 pub mod timing;
 pub mod verifier;
 
-pub use artifacts::{evaluation_evidence, execution_evidence, histogram_evidence, run_evidence};
+pub use artifacts::{
+    evaluation_evidence, execution_evidence, histogram_evidence, run_evidence, write_run,
+};
 pub use evaluation::{EvaluationError, ParticipationError, evaluate_run};
 pub use run_spec::RunSpec;
 use serde::{Serialize, Serializer};

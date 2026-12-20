@@ -1,18 +1,28 @@
 mod common;
 
 use common::{id, message, schedule, topology};
-use serde_json::json;
-use std::{io, num::NonZeroU32};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::{fs, io, num::NonZeroU32, process};
 use titan_lab::runner::{Offer, OfferFailure, OfferObservation, RunError, RunFailure, RunStats};
 use titan_lab::timing::{DelayDistribution, OfferTimings};
 use titan_lab::verifier::VerificationError;
 use titan_lab::{
     PayloadMode, Replay, RunSpec, TraceEntry, evaluation_evidence, execution_evidence,
-    histogram_evidence, run_evidence,
+    histogram_evidence, write_run,
 };
 
+fn run_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", process::id()))
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 #[test]
-fn given_a_successful_replay_when_serializing_then_the_results_include_the_spec_and_outcome() {
+fn given_a_successful_replay_when_saving_then_the_results_include_the_spec_and_outcome() {
+    let directory = run_path("replay");
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
     let spec = RunSpec::new(&topology, replay, PayloadMode::Seeded { seed: 42 }).unwrap();
@@ -20,11 +30,11 @@ fn given_a_successful_replay_when_serializing_then_the_results_include_the_spec_
     let timings = OfferTimings::default();
     let reports = [203, 201, 202].map(|reader| spec.verifier(id(reader)).unwrap().finish());
 
-    let evidence =
-        serde_json::to_value(run_evidence(&spec, &execution, &timings, &reports)).unwrap();
+    write_run(&directory, &spec, &execution, &timings, &reports).unwrap();
 
+    assert!(!directory.join("results.json.partial").try_exists().unwrap());
     assert_eq!(
-        evidence,
+        read_json(&directory.join("results.json")),
         json!({
             "format_version": 1,
             "spec": spec,
@@ -33,10 +43,12 @@ fn given_a_successful_replay_when_serializing_then_the_results_include_the_spec_
             "evaluation": { "failure": null }
         })
     );
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
-fn given_a_failed_run_when_serializing_then_partial_progress_and_duplicate_reports_remain() {
+fn given_a_failed_run_when_saving_then_partial_progress_and_duplicate_reports_remain() {
+    let directory = run_path("failed");
     let topology = topology();
     let pattern = [message(7, 8)];
     let spec = RunSpec::new(&topology, schedule(&pattern, 2), PayloadMode::IdOnly).unwrap();
@@ -44,17 +56,38 @@ fn given_a_failed_run_when_serializing_then_partial_progress_and_duplicate_repor
         cause: RunFailure::Poll(io::Error::other("disconnected")),
         stats: RunStats {
             accepted: 1,
+            partial_offers: 1,
             ..RunStats::default()
         },
     });
-    let timings = OfferTimings::default();
+    let mut timings = OfferTimings::default();
+    let events = [spec.workload().into_iter().next().unwrap()];
+    let offer = Offer {
+        events: &events,
+        first_attempt_ns: 5,
+        attempt_ns: 5,
+    };
+    timings.record(OfferObservation {
+        offer,
+        accepted: 0,
+        is_retry: false,
+    });
+    timings.record(OfferObservation {
+        offer: Offer {
+            attempt_ns: 12,
+            ..offer
+        },
+        accepted: 1,
+        is_retry: true,
+    });
     let reports = [202, 201, 202].map(|reader| spec.verifier(id(reader)).unwrap().finish());
 
-    let evidence =
-        serde_json::to_value(run_evidence(&spec, &execution, &timings, &reports)).unwrap();
+    write_run(&directory, &spec, &execution, &timings, &reports).unwrap();
 
+    let evidence = read_json(&directory.join("results.json"));
     assert_eq!(evidence["execution"]["planned_events"], 2);
     assert_eq!(evidence["execution"]["accepted"], 1);
+    assert_eq!(evidence["execution"]["retried_events"], 1);
     assert_eq!(evidence["reader_reports"], json!(reports));
     assert_eq!(
         evidence["evaluation"],
@@ -65,6 +98,36 @@ fn given_a_failed_run_when_serializing_then_partial_progress_and_duplicate_repor
             }
         })
     );
+    for (name, delay) in [
+        ("first_attempt_lag.json", 5),
+        ("retry_delay.json", 7),
+        ("acceptance_lag.json", 12),
+    ] {
+        let histogram = read_json(&directory.join("histograms").join(name));
+        assert_eq!(histogram["count"], 1);
+        assert_eq!(histogram["max_ns"], delay);
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn given_an_incomplete_run_when_saving_again_then_the_original_evidence_is_untouched() {
+    let directory = run_path("incomplete");
+    fs::create_dir(&directory).unwrap();
+    let partial = directory.join("results.json.partial");
+    fs::write(&partial, b"unfinished").unwrap();
+    let topology = topology();
+    let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
+    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let execution: Result<_, RunError<io::Error>> = Ok(RunStats::default());
+    let timings = OfferTimings::default();
+
+    let error = write_run(&directory, &spec, &execution, &timings, &[]).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(partial).unwrap(), b"unfinished");
+    assert!(!directory.join("results.json").try_exists().unwrap());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

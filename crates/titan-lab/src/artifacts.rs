@@ -5,8 +5,49 @@ use crate::verifier::ReaderReport;
 use crate::{RunSpec, evaluate_run};
 use serde::{Serialize, Serializer};
 use std::fmt::Display;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 
 const RESULTS_FORMAT_VERSION: u32 = 1;
+
+/// Write one run after measurement ends, including runs that failed evaluation.
+///
+/// The parent directory must exist. Creating the run directory reserves it
+/// for this writer. An existing run, even an incomplete one, is never reused.
+///
+/// Readers should wait for `results.json` before using the three files in
+/// `histograms/`. An error leaves partial evidence in place. Publication
+/// does not guarantee durability across power loss.
+pub fn write_run<E: Display>(
+    directory: &Path,
+    spec: &RunSpec<'_, impl WorkloadSource + Serialize>,
+    execution: &Result<RunStats, RunError<E>>,
+    timings: &OfferTimings,
+    reports: &[ReaderReport],
+) -> io::Result<()> {
+    fs::create_dir(directory)?;
+    let partial = directory.join("results.json.partial");
+    write_json(&partial, run_evidence(spec, execution, timings, reports))?;
+
+    let histograms = directory.join("histograms");
+    fs::create_dir(&histograms)?;
+    for (name, distribution) in [
+        ("first_attempt_lag.json", &timings.first_attempt_lag),
+        ("retry_delay.json", &timings.retry_delay),
+        ("acceptance_lag.json", &timings.acceptance_lag),
+    ] {
+        write_json(&histograms.join(name), histogram_evidence(distribution))?;
+    }
+
+    fs::rename(partial, directory.join("results.json"))
+}
+
+fn write_json(path: &Path, evidence: impl Serialize) -> io::Result<()> {
+    let mut writer = BufWriter::new(File::create_new(path)?);
+    serde_json::to_writer(&mut writer, &evidence)?;
+    writer.flush()
+}
 
 /// Assemble `results.json` from the inputs and observations of one run.
 ///
