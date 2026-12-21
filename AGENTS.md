@@ -11,6 +11,16 @@ Titan is an experimental Rust transport for small, ordered messages on Linux.
 - `titan-ipc` handles iceoryx2 ports, scoped loans and sample validation.
 - `titan-lab` owns the CLI, simulator and benchmarks. Keep it out of production dependencies.
 
+### Before implementing a component
+
+1. What does it assume about its inputs, callers and dependencies?
+2. Which assumptions come from the delivery contract and which are experimental?
+3. If measurements overturn a choice, which components would have to change?
+4. Which module should own that choice, and what do callers need to know?
+
+Keep experimental choices local. Prefer a private function or module when
+it suffices. Introduce a trait when a concrete use case needs one.
+
 ## Domain modelling
 
 Choose the simplest type that meets current requirements.
