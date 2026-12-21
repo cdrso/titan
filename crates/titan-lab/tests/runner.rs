@@ -748,3 +748,36 @@ fn given_a_clock_regression_when_starting_then_all_counters_are_zero() {
     assert_eq!(error.cause, RunFailure::ClockWentBackwards);
     assert_eq!(error.stats, RunStats::default());
 }
+
+#[test]
+fn given_an_owned_recorder_when_sending_ends_then_cleanup_is_excluded_from_overrun() {
+    struct Recorder<'a> {
+        now: &'a Cell<u64>,
+    }
+
+    impl Recorder<'_> {
+        fn record(&self) {
+            self.now.set(SECOND);
+        }
+    }
+
+    impl Drop for Recorder<'_> {
+        fn drop(&mut self) {
+            // Only cleanup takes the clock past the scheduled duration.
+            self.now.set(SECOND + 1);
+        }
+    }
+
+    let pattern = [message()];
+    let workload = Schedule::new(&pattern, SECOND, rate(1), NonZeroU32::MIN)
+        .unwrap()
+        .workload();
+    let now = Cell::new(0);
+    let recorder = Recorder { now: &now };
+    let mut io = Script::default();
+
+    let stats = run(workload, || now.get(), &mut io, move |_| recorder.record()).unwrap();
+
+    assert_eq!(now.get(), SECOND + 1);
+    assert_eq!(stats.overrun_ns, 0);
+}

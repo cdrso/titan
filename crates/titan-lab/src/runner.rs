@@ -171,20 +171,8 @@ fn execute<A: TransportAdapter>(
     mut record: impl FnMut(OfferObservation<'_>),
     stats: &mut RunStats,
 ) -> Result<(), RunFailure<A::Error>> {
-    let Workload {
-        events,
-        duration_ns,
-        max_burst,
-    } = workload;
-    let mut events = events.peekable();
-    let mut burst = Vec::new();
-    let limit = max_burst.get() as usize;
-    let capacity = events.size_hint().1.map_or(limit, |count| count.min(limit));
-    burst
-        .try_reserve_exact(capacity)
-        .map_err(|_| RunFailure::BurstAllocation(capacity))?;
-
-    let deadline_ns = duration_ns.saturating_add(SEND_GRACE_NS);
+    let duration_ns = workload.duration_ns;
+    let mut bursts = Bursts::new(workload)?;
     let start_ns = clock_ns();
     let mut previous_ns = start_ns;
     let mut elapsed = || {
@@ -202,70 +190,21 @@ fn execute<A: TransportAdapter>(
         Ok(now)
     };
 
-    let send_result = 'send: loop {
-        let Some(first) = events.next() else {
-            break Ok(());
-        };
-        burst.clear();
-        burst.push(first);
-        while burst.len() < limit {
-            let Some(next) = events.next_if(|e| e.scheduled_ns == first.scheduled_ns) else {
-                break;
-            };
-            burst.push(next);
-        }
-
-        let mut now = send_time(stats)?;
-        while now < first.scheduled_ns {
-            poll(transport, stats)?;
-            now = send_time(stats)?;
-        }
-        // During grace every burst is already due. Keep polling between sends.
-        if now >= duration_ns && now < deadline_ns {
-            poll(transport, stats)?;
-            now = send_time(stats)?;
-        }
-        let first_attempt_ns = now;
-        let mut pending = burst.as_slice();
-        let mut is_retry = false;
-        while !pending.is_empty() {
-            if now >= deadline_ns {
-                break 'send Err(RunFailure::SendDeadline);
-            }
-            let offer = Offer {
-                events: pending,
-                first_attempt_ns,
-                attempt_ns: now,
-            };
-            let result = transport.offer(offer);
-            let accepted = match &result {
-                Ok(count) => *count,
-                Err(failure) => failure.accepted,
-            };
-            pending = pending
-                .get(accepted..)
-                .ok_or(RunFailure::InvalidAcceptance {
-                    offered: pending.len(),
-                    accepted,
-                })?;
-            let partial = !pending.is_empty();
-
-            stats.accepted += accepted as u64;
-            stats.partial_offers += u64::from(partial);
-            record(OfferObservation {
-                offer,
-                accepted,
-                is_retry,
-            });
-            result.map_err(RunFailure::Offer)?;
-
-            if partial {
-                is_retry = true;
-                poll(transport, stats)?;
-                now = send_time(stats)?;
-            }
-        }
-    };
+    // Keep the burst buffer and recorder alive through the drain so their
+    // cleanup time stays out of the send overrun.
+    let send_result = drive_offers(
+        &mut bursts,
+        &mut send_time,
+        transport,
+        A::offer,
+        poll,
+        &mut record,
+        stats,
+    );
+    // A missed send deadline still allows outstanding replies to arrive.
+    if !matches!(send_result, Ok(()) | Err(RunFailure::SendDeadline)) {
+        return send_result;
+    }
 
     // Clock and poll errors interrupt the drain immediately. Otherwise a missed
     // send deadline takes precedence over a completion mismatch.
@@ -278,4 +217,180 @@ fn execute<A: TransportAdapter>(
         return Err(RunFailure::CompletionMismatch);
     }
     Ok(())
+}
+
+struct Bursts<I: Iterator> {
+    events: std::iter::Peekable<I>,
+    batch: Vec<ScheduledEvent>,
+    limit: usize,
+    duration_ns: u64,
+}
+
+impl<I: Iterator<Item = ScheduledEvent>> Bursts<I> {
+    fn new<E>(workload: Workload<I>) -> Result<Self, RunFailure<E>> {
+        let Workload {
+            events,
+            duration_ns,
+            max_burst,
+        } = workload;
+        let limit = max_burst.get() as usize;
+        let capacity = events.size_hint().1.map_or(limit, |count| count.min(limit));
+        let mut batch = Vec::new();
+        batch
+            .try_reserve_exact(capacity)
+            .map_err(|_| RunFailure::BurstAllocation(capacity))?;
+        Ok(Self {
+            events: events.peekable(),
+            batch,
+            limit,
+            duration_ns,
+        })
+    }
+
+    // Events with the same scheduled time share a burst up to the configured limit.
+    fn next_burst(&mut self) -> Option<(u64, &[ScheduledEvent])> {
+        let first = self.events.next()?;
+        self.batch.clear();
+        self.batch.push(first);
+        while self.batch.len() < self.limit {
+            let Some(next) = self
+                .events
+                .next_if(|e| e.scheduled_ns == first.scheduled_ns)
+            else {
+                break;
+            };
+            self.batch.push(next);
+        }
+        Some((first.scheduled_ns, &self.batch))
+    }
+}
+
+// Drive one ordered stream. The caller decides how to make progress while
+// waiting or retrying, and whether to wait for replies after sending.
+fn drive_offers<P, E>(
+    bursts: &mut Bursts<impl Iterator<Item = ScheduledEvent>>,
+    mut send_time: impl FnMut(&mut RunStats) -> Result<u64, RunFailure<E>>,
+    publisher: &mut P,
+    mut send: impl FnMut(&mut P, Offer<'_>) -> Result<usize, OfferFailure<E>>,
+    mut progress: impl FnMut(&mut P, &mut RunStats) -> Result<(), RunFailure<E>>,
+    record: &mut impl FnMut(OfferObservation<'_>),
+    stats: &mut RunStats,
+) -> Result<(), RunFailure<E>> {
+    let duration_ns = bursts.duration_ns;
+    let deadline_ns = duration_ns.saturating_add(SEND_GRACE_NS);
+    while let Some((scheduled_ns, mut pending)) = bursts.next_burst() {
+        let mut now = send_time(stats)?;
+        while now < scheduled_ns {
+            progress(publisher, stats)?;
+            now = send_time(stats)?;
+        }
+        // During grace every burst is already due. Keep making progress between sends.
+        if now >= duration_ns && now < deadline_ns {
+            progress(publisher, stats)?;
+            now = send_time(stats)?;
+        }
+        let first_attempt_ns = now;
+        let mut is_retry = false;
+        while !pending.is_empty() {
+            if now >= deadline_ns {
+                return Err(RunFailure::SendDeadline);
+            }
+            let offer = Offer {
+                events: pending,
+                first_attempt_ns,
+                attempt_ns: now,
+            };
+            let result = send(publisher, offer);
+            let accepted = record_offer(offer, result, is_retry, stats, record)?;
+            pending = &pending[accepted..];
+            if !pending.is_empty() {
+                is_retry = true;
+                progress(publisher, stats)?;
+                now = send_time(stats)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// A terminal failure can still report a valid accepted prefix.
+fn record_offer<E>(
+    offer: Offer<'_>,
+    result: Result<usize, OfferFailure<E>>,
+    is_retry: bool,
+    stats: &mut RunStats,
+    record: &mut impl FnMut(OfferObservation<'_>),
+) -> Result<usize, RunFailure<E>> {
+    let accepted = match &result {
+        Ok(count) => *count,
+        Err(failure) => failure.accepted,
+    };
+    let offered = offer.events.len();
+    if accepted > offered {
+        return Err(RunFailure::InvalidAcceptance { offered, accepted });
+    }
+    stats.accepted += accepted as u64;
+    stats.partial_offers += u64::from(accepted < offered);
+    record(OfferObservation {
+        offer,
+        accepted,
+        is_retry,
+    });
+    result.map_err(RunFailure::Offer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EventRate, MessageSpec, PayloadLen, Schedule};
+    use std::num::NonZeroU32;
+    use titan_node::RouteId;
+
+    #[test]
+    fn given_no_replies_when_a_retry_succeeds_then_sending_finishes() {
+        fn send(writable: &mut bool, offer: Offer<'_>) -> Result<usize, OfferFailure<()>> {
+            if *writable {
+                Ok(offer.events.len())
+            } else {
+                Ok(0)
+            }
+        }
+
+        fn make_writable(writable: &mut bool, _: &mut RunStats) -> Result<(), RunFailure<()>> {
+            *writable = true;
+            Ok(())
+        }
+
+        let pattern = [MessageSpec {
+            route_id: RouteId::MIN,
+            payload_len: PayloadLen::try_from(8).unwrap(),
+        }];
+        let rate = EventRate::try_from(1).unwrap();
+        let schedule = Schedule::new(&pattern, NANOS_PER_SECOND, rate, NonZeroU32::MIN).unwrap();
+        let mut bursts = Bursts::new::<()>(schedule.workload()).unwrap();
+        let mut times = [0, 1].into_iter();
+        let clock = |_: &mut RunStats| Ok(times.next().expect("unexpected clock read"));
+        let mut writable = false;
+        let mut accepted_per_attempt = Vec::new();
+        let mut record = |observation: OfferObservation<'_>| {
+            accepted_per_attempt.push(observation.accepted);
+        };
+        let mut stats = RunStats::default();
+
+        drive_offers(
+            &mut bursts,
+            clock,
+            &mut writable,
+            send,
+            make_writable,
+            &mut record,
+            &mut stats,
+        )
+        .unwrap();
+
+        assert_eq!(accepted_per_attempt, [0, 1]);
+        assert_eq!(stats.partial_offers, 1);
+        assert_eq!(stats.accepted, 1);
+        assert_eq!(stats.completed, 0);
+    }
 }
