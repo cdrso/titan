@@ -6,6 +6,7 @@ mod evaluation;
 mod run_spec;
 pub mod runner;
 pub mod timing;
+pub mod udp;
 pub mod verifier;
 
 pub use artifacts::{
