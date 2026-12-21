@@ -3,10 +3,29 @@ use crate::{MessageSpec, PayloadMode, Replay, Schedule, ScheduledEvent, Workload
 use serde::Serialize;
 use titan_node::{ClientId, Topology};
 
+/// What a run must demonstrate to pass its correctness checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunRequirement {
+    /// The calibration harness must verify every planned event locally.
+    LocalVerification,
+    /// The transport must accept every event and each receiver must verify
+    /// its deliveries independently over the declared observation interval.
+    ObservedDelivery,
+    /// The supervisor must verify that every required reader finished its
+    /// callbacks and released any borrowed payloads.
+    CallbackCompletion,
+    /// The publisher must receive confirmation that all required readers
+    /// finished. The session must close cleanly with no late duplicates
+    /// during the observation interval.
+    GroupConfirmation,
+}
+
 /// A [`Schedule`] or [`Replay`] checked against the topology for one experiment.
 ///
 /// The topology determines which readers must participate. The workload
-/// determines what each reader receives, which may be zero events.
+/// determines what each reader receives, which may be zero events. The
+/// [requirement](RunRequirement) fixes the success criteria before execution.
 #[derive(Serialize)]
 pub struct RunSpec<'a, S> {
     topology: &'a Topology,
@@ -14,6 +33,7 @@ pub struct RunSpec<'a, S> {
     source: S,
     #[serde(rename = "payload_mode")]
     mode: PayloadMode,
+    requirement: RunRequirement,
 }
 
 impl<'a, S: WorkloadSource> RunSpec<'a, S> {
@@ -23,6 +43,7 @@ impl<'a, S: WorkloadSource> RunSpec<'a, S> {
         topology: &'a Topology,
         source: S,
         mode: PayloadMode,
+        requirement: RunRequirement,
     ) -> Result<Self, WorkloadError> {
         let routes = topology.routes();
         for message in source.messages() {
@@ -34,6 +55,7 @@ impl<'a, S: WorkloadSource> RunSpec<'a, S> {
             topology,
             source,
             mode,
+            requirement,
         })
     }
 
@@ -50,6 +72,11 @@ impl<'a, S: WorkloadSource> RunSpec<'a, S> {
     /// Payload preparation mode shared by the publisher and all readers.
     pub fn payload_mode(&self) -> PayloadMode {
         self.mode
+    }
+
+    /// Evidence required to establish correctness for this experiment.
+    pub fn requirement(&self) -> RunRequirement {
+        self.requirement
     }
 
     /// All required readers, including those on idle routes.

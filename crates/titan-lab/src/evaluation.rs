@@ -1,8 +1,8 @@
-use crate::RunSpec;
 use crate::run_spec::WorkloadSource;
 use crate::runner::{RunError, RunFailure, RunStats};
 use crate::timing::OfferTimings;
 use crate::verifier::{ReaderReport, VerificationError};
+use crate::{RunRequirement, RunSpec};
 use serde::Serialize;
 use titan_node::ClientId;
 
@@ -11,6 +11,10 @@ use titan_node::ClientId;
 /// Supply evidence from the same run. A failed execution always fails evaluation,
 /// even if its partial counts match the plan. All evidence remains available for
 /// reporting. Success leaves performance targets and timing budgets unevaluated.
+///
+/// These inputs establish [local verification](RunRequirement::LocalVerification).
+/// Transport runs also need evidence such as a receiver observation interval,
+/// a supervisor's callback report or confirmation of a clean close.
 ///
 /// Each configured reader must submit exactly one successful report, including
 /// readers on idle routes. Unexpected readers take precedence over duplicate
@@ -25,6 +29,16 @@ pub fn evaluate_run<'a, E>(
     let stats = execution
         .as_ref()
         .map_err(|error| EvaluationError::Execution(&error.cause))?;
+    let requirement = spec.requirement();
+    match requirement {
+        RunRequirement::LocalVerification => {}
+        RunRequirement::ObservedDelivery
+        | RunRequirement::CallbackCompletion
+        | RunRequirement::GroupConfirmation => {
+            return Err(EvaluationError::MissingEvidence(requirement));
+        }
+    }
+
     let planned = spec.planned_events();
     if stats.accepted != planned || stats.completed != planned {
         return Err(EvaluationError::EventCounts {
@@ -109,6 +123,9 @@ pub enum EvaluationError<F> {
     /// The original failure borrowed from the execution result.
     #[error("execution failed: {0}")]
     Execution(F),
+    /// Local counts and reader reports alone cannot establish this requirement.
+    #[error("missing evidence for {0:?}")]
+    MissingEvidence(RunRequirement),
     #[error("planned {planned} events, accepted {accepted}, completed {completed}")]
     EventCounts {
         planned: u64,

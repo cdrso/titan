@@ -4,6 +4,7 @@ use common::{id, message, schedule, topology};
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant};
+use titan_lab::RunRequirement::ObservedDelivery;
 use titan_lab::udp::{UdpReceiver, UdpSender};
 use titan_lab::{PayloadMode, RunSpec};
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -35,7 +36,7 @@ fn given_seeded_events_when_sent_over_udp_then_each_datagram_verifies() -> io::R
     let pattern = [message(8, MAX_PAYLOAD_BYTES), message(8, 33), message(8, 8)];
     let mode = PayloadMode::Seeded { seed: 42 };
     let workload = schedule(&pattern, pattern.len() as u32);
-    let spec = RunSpec::new(&topology, workload, mode).unwrap();
+    let spec = RunSpec::new(&topology, workload, mode, ObservedDelivery).unwrap();
     let mut reader = spec.verifier(id(203)).unwrap();
     let events: Vec<_> = spec.workload().into_iter().collect();
     let (socket, mut receiver) = loopback_pair()?;

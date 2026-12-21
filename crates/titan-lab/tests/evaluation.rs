@@ -3,13 +3,17 @@ mod common;
 use common::{id, message, schedule, topology, topology_with_price_readers};
 use std::{convert::Infallible, num::NonZeroU32};
 use titan_lab::EvaluationError::Participation;
+use titan_lab::PayloadMode::{IdOnly, Seeded};
+use titan_lab::RunRequirement::{
+    CallbackCompletion, GroupConfirmation, LocalVerification, ObservedDelivery,
+};
 use titan_lab::runner::{
     Offer, OfferFailure, RunError, RunFailure, RunStats, TransportAdapter, run,
 };
 use titan_lab::timing::OfferTimings;
 use titan_lab::{
-    EvaluationError, ParticipationError, PayloadMode, Replay, RunSpec, ScheduledEvent, TraceEntry,
-    Workload, evaluate_run,
+    EvaluationError, ParticipationError, Replay, RunSpec, ScheduledEvent, TraceEntry, Workload,
+    evaluate_run,
 };
 
 #[derive(Default)]
@@ -50,10 +54,25 @@ fn run_immediately(
 }
 
 #[test]
+fn given_an_empty_run_when_transport_evidence_is_required_then_matching_counts_are_insufficient() {
+    let topology = topology();
+    for requirement in [ObservedDelivery, CallbackCompletion, GroupConfirmation] {
+        let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
+        let spec = RunSpec::new(&topology, replay, IdOnly, requirement).unwrap();
+        let (execution, timings) = run_immediately(spec.workload());
+        let reports = [201, 202, 203].map(|reader| spec.verifier(id(reader)).unwrap().finish());
+
+        let result = evaluate_run(&spec, &execution, &timings, &reports);
+
+        assert_eq!(result, Err(EvaluationError::MissingEvidence(requirement)));
+    }
+}
+
+#[test]
 fn given_an_empty_replay_when_the_clock_regresses_then_matching_counts_cannot_hide_failure() {
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     let reports = [201, 202, 203].map(|reader| spec.verifier(id(reader)).unwrap().finish());
     let timings = OfferTimings::default();
     let mut ticks = [100, 99].into_iter();
@@ -82,7 +101,7 @@ fn given_an_empty_replay_when_the_clock_regresses_then_matching_counts_cannot_hi
 fn given_two_readers_on_one_route_when_evaluating_then_one_publication_counts_once() {
     let topology = topology();
     let pattern = [message(7, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let (execution, timings) = run_immediately(spec.workload());
     let [first, second] = [201, 202].map(|reader| {
         let mut verifier = spec.verifier(id(reader)).unwrap();
@@ -105,7 +124,7 @@ fn given_two_readers_on_one_route_when_evaluating_then_one_publication_counts_on
 fn given_a_repeating_pattern_when_counts_disagree_then_the_full_schedule_is_required() {
     let topology = topology();
     let pattern = [message(7, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 3), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 3), IdOnly, LocalVerification).unwrap();
     let timings = OfferTimings::default();
 
     for (accepted, completed) in [(1, 1), (3, 2), (4, 4)] {
@@ -136,7 +155,7 @@ fn given_inconsistent_timings_when_evaluating_then_the_counts_identify_the_misma
         message: message(8, 8),
     }];
     let replay = Replay::new(&trace, 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     let (execution, mut timings) = run_immediately(spec.workload());
 
     let check = |timings: &OfferTimings| evaluate_run(&spec, &execution, timings, &[]);
@@ -173,9 +192,9 @@ fn given_a_late_blocked_offer_when_replaying_then_the_retry_and_next_event_keep_
         scheduled_ns,
         message: message(8, 16),
     });
-    for mode in [PayloadMode::IdOnly, PayloadMode::Seeded { seed: 42 }] {
+    for mode in [IdOnly, Seeded { seed: 42 }] {
         let replay = Replay::new(&trace, 200, NonZeroU32::MIN).unwrap();
-        let spec = RunSpec::new(&topology, replay, mode).unwrap();
+        let spec = RunSpec::new(&topology, replay, mode, LocalVerification).unwrap();
         let mut trades = spec.verifier(id(203)).unwrap();
         let mut adapter = TestAdapter {
             blocks_remaining: 1,
@@ -223,7 +242,7 @@ fn given_a_late_blocked_offer_when_replaying_then_the_retry_and_next_event_keep_
 fn given_one_event_when_evaluating_then_retry_evidence_must_agree() {
     let topology = topology();
     let pattern = [message(8, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let mut trades = spec.verifier(id(203)).unwrap();
     trades.verify(id(8), &0_u64.to_le_bytes()).unwrap();
     let reports = [
@@ -259,7 +278,7 @@ fn given_one_event_when_evaluating_then_retry_evidence_must_agree() {
 fn given_idle_readers_when_checking_reports_then_each_must_still_report() {
     let topology = topology();
     let pattern = [message(8, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let (execution, timings) = run_immediately(spec.workload());
     let mut trades = spec.verifier(id(203)).unwrap();
     trades.verify(id(8), &0_u64.to_le_bytes()).unwrap();
@@ -288,7 +307,7 @@ fn given_idle_readers_when_checking_reports_then_each_must_still_report() {
 fn given_a_duplicate_replacing_a_reader_when_counts_match_then_the_duplicate_is_reported() {
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     let (execution, timings) = run_immediately(spec.workload());
     let reports = [202, 201, 202].map(|reader| spec.verifier(id(reader)).unwrap().finish());
 
@@ -305,9 +324,9 @@ fn given_unexpected_readers_when_report_order_changes_then_the_same_reader_is_re
     let topology = topology();
     let other = topology_with_price_readers(vec![id(204), id(205)]);
     let pattern = [message(8, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let (execution, timings) = run_immediately(spec.workload());
-    let foreign = RunSpec::new(&other, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let foreign = RunSpec::new(&other, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let mut reports = [205, 204, 205].map(|reader| foreign.verifier(id(reader)).unwrap().finish());
 
     let first = evaluate_run(&spec, &execution, &timings, &reports);
@@ -325,7 +344,7 @@ fn given_unexpected_readers_when_report_order_changes_then_the_same_reader_is_re
 fn given_failed_readers_when_checking_reports_then_membership_errors_take_precedence() {
     let topology = topology();
     let pattern = [message(7, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let (execution, timings) = run_immediately(spec.workload());
     let mut prices = spec.verifier(id(201)).unwrap();
     let error = prices.verify(id(7), &1_u64.to_le_bytes()).unwrap_err();

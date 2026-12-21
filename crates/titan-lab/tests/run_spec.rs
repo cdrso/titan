@@ -3,15 +3,18 @@ mod common;
 use common::{id, message, schedule, topology};
 use serde_json::json;
 use std::num::NonZeroU32;
+use titan_lab::PayloadMode::{IdOnly, Seeded};
+use titan_lab::RunRequirement::{LocalVerification, ObservedDelivery};
 use titan_lab::verifier::VerificationError;
-use titan_lab::{PayloadMode, Replay, RunSpec, TraceEntry, WorkloadError};
+use titan_lab::{Replay, RunSpec, TraceEntry, WorkloadError};
 
 #[test]
 fn given_a_seeded_schedule_when_serializing_then_the_pattern_and_seed_are_preserved() {
     let topology = topology();
     let pattern = [message(7, 32), message(8, 64)];
-    let mode = PayloadMode::Seeded { seed: u64::MAX };
-    let spec = RunSpec::new(&topology, schedule(&pattern, 100_000), mode).unwrap();
+    let mode = Seeded { seed: u64::MAX };
+    let source = schedule(&pattern, 100_000);
+    let spec = RunSpec::new(&topology, source, mode, LocalVerification).unwrap();
 
     let config = serde_json::to_value(&spec).unwrap();
 
@@ -29,7 +32,8 @@ fn given_a_seeded_schedule_when_serializing_then_the_pattern_and_seed_are_preser
                 "rate": 100_000,
                 "burst_size": 1
             },
-            "payload_mode": { "kind": "seeded", "seed": u64::MAX }
+            "payload_mode": { "kind": "seeded", "seed": u64::MAX },
+            "requirement": "local_verification"
         })
     );
 }
@@ -42,7 +46,7 @@ fn given_tied_replay_events_when_serializing_then_trace_order_and_burst_limit_ar
         message,
     });
     let replay = Replay::new(&trace, 10, NonZeroU32::new(2).unwrap()).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, ObservedDelivery).unwrap();
 
     let config = serde_json::to_value(&spec).unwrap();
 
@@ -59,7 +63,8 @@ fn given_tied_replay_events_when_serializing_then_trace_order_and_burst_limit_ar
                 "duration_ns": 10,
                 "max_burst": 2
             },
-            "payload_mode": { "kind": "id_only" }
+            "payload_mode": { "kind": "id_only" },
+            "requirement": "observed_delivery"
         })
     );
 }
@@ -71,7 +76,7 @@ fn given_an_unknown_pattern_route_when_creating_a_run_spec_then_it_fails_even_if
     for count in [1, 2] {
         let source = schedule(&pattern, count);
 
-        let result = RunSpec::new(&topology, source, PayloadMode::IdOnly);
+        let result = RunSpec::new(&topology, source, IdOnly, LocalVerification);
 
         assert_eq!(result.err(), Some(WorkloadError::UnknownRoute(id(99))));
     }
@@ -86,7 +91,7 @@ fn given_a_trace_with_unknown_routes_when_creating_a_run_spec_then_the_first_is_
     });
     let source = Replay::new(&trace, 1, NonZeroU32::MIN).unwrap();
 
-    let result = RunSpec::new(&topology, source, PayloadMode::IdOnly);
+    let result = RunSpec::new(&topology, source, IdOnly, LocalVerification);
 
     assert_eq!(result.err(), Some(WorkloadError::UnknownRoute(id(99))));
 }
@@ -95,7 +100,7 @@ fn given_a_trace_with_unknown_routes_when_creating_a_run_spec_then_the_first_is_
 fn given_an_idle_route_when_listing_required_readers_then_its_readers_still_participate() {
     let topology = topology();
     let pattern = [message(8, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
 
     let mut readers: Vec<_> = spec.readers().collect();
     readers.sort_unstable();
@@ -111,8 +116,8 @@ fn given_a_replay_when_publishing_then_readers_check_the_same_messages_and_seed(
         message,
     });
     let replay = Replay::new(&trace, 6, NonZeroU32::MIN).unwrap();
-    let mode = PayloadMode::Seeded { seed: 42 };
-    let spec = RunSpec::new(&topology, replay, mode).unwrap();
+    let mode = Seeded { seed: 42 };
+    let spec = RunSpec::new(&topology, replay, mode, LocalVerification).unwrap();
     let mut trades = spec.verifier(id(203)).unwrap();
     let mut prices = spec.verifier(id(201)).unwrap();
     let mut second_prices = spec.verifier(id(202)).unwrap();
@@ -142,12 +147,13 @@ fn given_a_seeded_replay_when_the_seed_differs_then_the_reader_rejects_the_body(
         message: message(7, 17),
     }];
     let replay = Replay::new(&trace, 6, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::Seeded { seed: 123 }).unwrap();
+    let mode = Seeded { seed: 123 };
+    let spec = RunSpec::new(&topology, replay, mode, LocalVerification).unwrap();
     let mut reader = spec.verifier(id(201)).unwrap();
     let event = spec.workload().into_iter().next().unwrap();
     let mut buffer = [0; 17];
 
-    let payload = PayloadMode::Seeded { seed: 42 }
+    let payload = Seeded { seed: 42 }
         .write_payload(event, &mut buffer)
         .unwrap();
     let result = reader.verify(event.message.route_id, payload);

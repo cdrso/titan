@@ -4,12 +4,14 @@ use common::{id, message, schedule, topology};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::{fs, io, num::NonZeroU32, process};
+use titan_lab::PayloadMode::{IdOnly, Seeded};
+use titan_lab::RunRequirement::LocalVerification;
 use titan_lab::runner::{Offer, OfferFailure, OfferObservation, RunError, RunFailure, RunStats};
 use titan_lab::timing::{DelayDistribution, OfferTimings};
 use titan_lab::verifier::VerificationError;
 use titan_lab::{
-    PayloadMode, Replay, RunSpec, TraceEntry, evaluation_evidence, execution_evidence,
-    histogram_evidence, write_run,
+    Replay, RunSpec, TraceEntry, evaluation_evidence, execution_evidence, histogram_evidence,
+    write_run,
 };
 
 fn run_path(name: &str) -> PathBuf {
@@ -25,7 +27,8 @@ fn given_a_successful_replay_when_saving_then_the_results_include_the_spec_and_o
     let directory = run_path("replay");
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::Seeded { seed: 42 }).unwrap();
+    let mode = Seeded { seed: 42 };
+    let spec = RunSpec::new(&topology, replay, mode, LocalVerification).unwrap();
     let execution: Result<_, RunError<io::Error>> = Ok(RunStats::default());
     let timings = OfferTimings::default();
     let reports = [203, 201, 202].map(|reader| spec.verifier(id(reader)).unwrap().finish());
@@ -51,7 +54,7 @@ fn given_a_failed_run_when_saving_then_partial_progress_and_duplicate_reports_re
     let directory = run_path("failed");
     let topology = topology();
     let pattern = [message(7, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 2), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 2), IdOnly, LocalVerification).unwrap();
     let execution = Err(RunError {
         cause: RunFailure::Poll(io::Error::other("disconnected")),
         stats: RunStats {
@@ -118,7 +121,7 @@ fn given_an_incomplete_run_when_saving_again_then_the_original_evidence_is_untou
     fs::write(&partial, b"unfinished").unwrap();
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     let execution: Result<_, RunError<io::Error>> = Ok(RunStats::default());
     let timings = OfferTimings::default();
 
@@ -134,7 +137,7 @@ fn given_an_incomplete_run_when_saving_again_then_the_original_evidence_is_untou
 fn given_a_successful_execution_when_serializing_then_retries_and_progress_are_preserved() {
     let topology = topology();
     let pattern = [message(7, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 3), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 3), IdOnly, LocalVerification).unwrap();
     let execution: Result<_, RunError<io::Error>> = Ok(RunStats {
         accepted: 3,
         completed: 3,
@@ -170,7 +173,7 @@ fn given_a_failed_offer_when_serializing_then_the_last_offer_and_run_totals_are_
         message: message(8, 16),
     }; 5];
     let replay = Replay::new(&trace, 100, NonZeroU32::new(5).unwrap()).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     // Two events completed before the retry accepted one more and failed.
     let execution = Err(RunError {
         cause: RunFailure::Offer(OfferFailure {
@@ -251,7 +254,7 @@ fn given_runner_failures_when_serializing_then_each_kind_retains_its_details() {
 fn given_duplicate_reader_reports_when_serializing_then_order_and_both_outcomes_are_preserved() {
     let topology = topology();
     let pattern = [message(7, 8)];
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let missing = spec.verifier(id(202)).unwrap().finish();
     let [first, second] = [201, 202].map(|reader| {
         let mut verifier = spec.verifier(id(reader)).unwrap();
@@ -325,7 +328,7 @@ fn given_verification_errors_when_serializing_then_each_kind_retains_its_details
 fn given_matching_counts_when_serializing_evaluation_then_execution_failure_still_matters() {
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     let reports = [201, 202, 203].map(|reader| spec.verifier(id(reader)).unwrap().finish());
     let timings = OfferTimings::default();
     let evaluate = |execution: Result<RunStats, RunError<io::Error>>| {
@@ -354,7 +357,7 @@ fn given_matching_counts_when_serializing_evaluation_then_execution_failure_stil
 fn given_a_failed_reader_when_serializing_evaluation_then_missing_reports_take_precedence() {
     let topology = topology();
     let replay = Replay::new(&[], 1, NonZeroU32::MIN).unwrap();
-    let spec = RunSpec::new(&topology, replay, PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, replay, IdOnly, LocalVerification).unwrap();
     let execution: Result<_, RunError<io::Error>> = Ok(RunStats::default());
     let timings = OfferTimings::default();
     let mut reader = spec.verifier(id(201)).unwrap();

@@ -65,6 +65,7 @@ fn given_a_mixed_pattern_when_testing_reserve_then_both_runs_share_duration_and_
         for (name, rate, count) in [("target", 3001, 12), ("headroom", 3752, 15)] {
             let run = read_json(&path.join(name).join("results.json"));
             let workload = &run["spec"]["workload"];
+            assert_eq!(run["spec"]["requirement"], "local_verification");
             assert_eq!(run["spec"]["payload_mode"]["kind"], mode);
             assert_eq!(workload["duration_ns"], 3_998_668);
             assert_eq!(workload["rate"], rate);

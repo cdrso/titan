@@ -6,7 +6,9 @@ use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 use titan_lab::runner::{Offer, OfferObservation};
 use titan_lab::timing::OfferTimings;
-use titan_lab::{EventRate, MessageSpec, PayloadMode, RunSpec, Schedule, ScheduledEvent};
+use titan_lab::{
+    EventRate, MessageSpec, PayloadMode, RunRequirement, RunSpec, Schedule, ScheduledEvent,
+};
 use titan_node::{ClientId, Topology};
 use titan_protocol::MAX_PAYLOAD_BYTES;
 
@@ -54,7 +56,7 @@ pub(super) fn measure_all(
         EventRate::try_from(1_000_000_000)?,
         NonZeroU32::MIN,
     )?;
-    let spec = RunSpec::new(topology, schedule, mode)?;
+    let spec = RunSpec::new(topology, schedule, mode, RunRequirement::LocalVerification)?;
     let events: Vec<_> = spec.workload().into_iter().collect();
     let mut buffer = [0; MAX_PAYLOAD_BYTES];
     let schedule = meter.repeat("schedule", duration, batch, || {

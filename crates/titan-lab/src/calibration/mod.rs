@@ -16,8 +16,8 @@ use titan_lab::runner::{self, Offer, OfferFailure, RunError, RunStats, Transport
 use titan_lab::timing::OfferTimings;
 use titan_lab::verifier::{ReaderReport, ReaderVerifier, VerificationError};
 use titan_lab::{
-    EventRate, MessageSpec, PayloadLen, PayloadMode, RunSpec, Schedule, ScheduledEvent,
-    WorkloadError,
+    EventRate, MessageSpec, PayloadLen, PayloadMode, RunRequirement, RunSpec, Schedule,
+    ScheduledEvent, WorkloadError,
 };
 use titan_node::{ClientId, RouteId};
 use titan_protocol::MAX_PAYLOAD_BYTES;
@@ -182,7 +182,7 @@ pub(super) fn run(options: Options) -> Result<bool, Error> {
         (u64::from(options.events.get()) * 1_000_000_000).div_ceil(u64::from(options.rate.get()));
     let spec = |rate| {
         let schedule = Schedule::new(&pattern, duration_ns, rate, NonZeroU32::MIN)?;
-        RunSpec::new(&topology, schedule, mode)
+        RunSpec::new(&topology, schedule, mode, RunRequirement::LocalVerification)
     };
     let target = spec(options.rate)?;
     let headroom = headroom_rate(options.rate, options.headroom_percent)?

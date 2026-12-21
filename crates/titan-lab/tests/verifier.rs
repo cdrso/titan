@@ -2,17 +2,19 @@ mod common;
 
 use common::{id, message, schedule, topology};
 use std::num::NonZeroU32;
+use titan_lab::PayloadMode::{IdOnly, Seeded};
+use titan_lab::RunRequirement::LocalVerification;
 use titan_lab::verifier::VerificationError;
 use titan_lab::{PayloadMode, Replay, RunSpec, TraceEntry};
 use titan_protocol::MAX_PAYLOAD_BYTES;
 
-const MODES: [PayloadMode; 2] = [PayloadMode::IdOnly, PayloadMode::Seeded { seed: 42 }];
+const MODES: [PayloadMode; 2] = [IdOnly, Seeded { seed: 42 }];
 
 #[test]
 fn given_a_publisher_or_unknown_client_when_creating_a_verifier_then_it_is_rejected() {
     let pattern = [message(7, 8)];
     let topology = topology();
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     for reader in [id(101), id(999)] {
         let result = spec.verifier(reader);
 
@@ -25,7 +27,7 @@ fn given_interleaved_routes_when_readers_verify_then_each_expects_its_own_global
     let topology = topology();
     let pattern = [message(7, 8), message(8, 8), message(7, 8)];
     for mode in MODES {
-        let spec = RunSpec::new(&topology, schedule(&pattern, 5), mode).unwrap();
+        let spec = RunSpec::new(&topology, schedule(&pattern, 5), mode, LocalVerification).unwrap();
         let mut a = spec.verifier(id(201)).unwrap();
         let mut b = spec.verifier(id(202)).unwrap();
         let mut c = spec.verifier(id(203)).unwrap();
@@ -59,7 +61,7 @@ fn given_no_deliveries_when_finishing_then_only_a_reader_with_no_planned_events_
     let pattern = [message(8, 8)];
     let topology = topology();
     for mode in MODES {
-        let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode).unwrap();
+        let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode, LocalVerification).unwrap();
         let prices = spec.verifier(id(201)).unwrap();
         let trades = spec.verifier(id(203)).unwrap();
 
@@ -78,7 +80,7 @@ fn given_a_duplicate_when_the_correct_event_follows_then_the_first_error_survive
     let pattern = [message(7, 8)];
     let topology = topology();
     for mode in MODES {
-        let spec = RunSpec::new(&topology, schedule(&pattern, 3), mode).unwrap();
+        let spec = RunSpec::new(&topology, schedule(&pattern, 3), mode, LocalVerification).unwrap();
         let mut reader = spec.verifier(id(201)).unwrap();
         reader.verify(id(7), &0_u64.to_le_bytes()).unwrap();
         reader.verify(id(7), &1_u64.to_le_bytes()).unwrap();
@@ -107,7 +109,7 @@ fn given_tied_events_when_the_second_arrives_first_then_order_is_rejected() {
     let topology = topology();
     for mode in MODES {
         let replay = Replay::new(&trace, 6, NonZeroU32::new(2).unwrap()).unwrap();
-        let spec = RunSpec::new(&topology, replay, mode).unwrap();
+        let spec = RunSpec::new(&topology, replay, mode, LocalVerification).unwrap();
         let mut reader = spec.verifier(id(201)).unwrap();
 
         let result = reader.verify(id(7), &1_u64.to_le_bytes());
@@ -127,7 +129,7 @@ fn given_a_correct_id_on_the_wrong_route_when_verifying_then_the_route_is_reject
     let pattern = [message(7, 8)];
     let topology = topology();
     for mode in MODES {
-        let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode).unwrap();
+        let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode, LocalVerification).unwrap();
         let mut reader = spec.verifier(id(201)).unwrap();
 
         let result = reader.verify(id(8), &0_u64.to_le_bytes());
@@ -147,7 +149,7 @@ fn given_an_incorrect_length_when_verifying_then_even_a_truncated_id_fails_safel
     let pattern = [message(7, 12)];
     let topology = topology();
     for mode in MODES {
-        let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode).unwrap();
+        let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode, LocalVerification).unwrap();
         for actual in [0, 7, 8, 11, 13] {
             let mut reader = spec.verifier(id(201)).unwrap();
 
@@ -169,10 +171,10 @@ fn given_an_incorrect_length_when_verifying_then_even_a_truncated_id_fails_safel
 fn given_a_stale_body_with_the_correct_id_when_verifying_then_only_seeded_mode_rejects_it() {
     let pattern = [message(7, 17)];
     let topology = topology();
-    let seeded = PayloadMode::Seeded { seed: 42 };
+    let seeded = Seeded { seed: 42 };
     let mut payload = [0; 17];
     for mode in MODES {
-        let spec = RunSpec::new(&topology, schedule(&pattern, 2), mode).unwrap();
+        let spec = RunSpec::new(&topology, schedule(&pattern, 2), mode, LocalVerification).unwrap();
         let mut reader = spec.verifier(id(201)).unwrap();
         let mut events = spec.workload().into_iter();
         let first = events.next().unwrap();
@@ -180,14 +182,12 @@ fn given_a_stale_body_with_the_correct_id_when_verifying_then_only_seeded_mode_r
         seeded.write_payload(first, &mut payload).unwrap();
         reader.verify(id(7), &payload).unwrap();
 
-        PayloadMode::IdOnly
-            .write_payload(second, &mut payload)
-            .unwrap();
+        IdOnly.write_payload(second, &mut payload).unwrap();
         let result = reader.verify(id(7), &payload);
 
         let expected = match mode {
-            PayloadMode::IdOnly => Ok(()),
-            PayloadMode::Seeded { .. } => Err(VerificationError::CorruptBody(1)),
+            IdOnly => Ok(()),
+            Seeded { .. } => Err(VerificationError::CorruptBody(1)),
         };
         assert_eq!(result, expected);
         assert_eq!(reader.finish().outcome(), expected);
@@ -198,8 +198,8 @@ fn given_a_stale_body_with_the_correct_id_when_verifying_then_only_seeded_mode_r
 fn given_variable_lengths_when_verifying_seeded_events_then_each_uses_its_own_id_and_size() {
     let pattern = [message(7, 8), message(7, MAX_PAYLOAD_BYTES), message(7, 17)];
     let topology = topology();
-    let mode = PayloadMode::Seeded { seed: 123 };
-    let spec = RunSpec::new(&topology, schedule(&pattern, 3), mode).unwrap();
+    let mode = Seeded { seed: 123 };
+    let spec = RunSpec::new(&topology, schedule(&pattern, 3), mode, LocalVerification).unwrap();
     let mut reader = spec.verifier(id(201)).unwrap();
     let mut buffer = [0; MAX_PAYLOAD_BYTES];
 
@@ -218,8 +218,8 @@ fn given_variable_lengths_when_verifying_seeded_events_then_each_uses_its_own_id
 fn given_a_seeded_partial_word_when_its_last_byte_changes_then_verification_fails() {
     let pattern = [message(7, 17)];
     let topology = topology();
-    let mode = PayloadMode::Seeded { seed: 42 };
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode).unwrap();
+    let mode = Seeded { seed: 42 };
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), mode, LocalVerification).unwrap();
     let mut reader = spec.verifier(id(201)).unwrap();
     let event = spec.workload().into_iter().next().unwrap();
     let mut payload = [0; 17];
@@ -235,7 +235,7 @@ fn given_a_seeded_partial_word_when_its_last_byte_changes_then_verification_fail
 fn given_a_complete_sequence_when_an_extra_event_arrives_then_the_verdict_fails() {
     let pattern = [message(7, 8)];
     let topology = topology();
-    let spec = RunSpec::new(&topology, schedule(&pattern, 1), PayloadMode::IdOnly).unwrap();
+    let spec = RunSpec::new(&topology, schedule(&pattern, 1), IdOnly, LocalVerification).unwrap();
     let mut reader = spec.verifier(id(201)).unwrap();
     reader.verify(id(7), &0_u64.to_le_bytes()).unwrap();
 
